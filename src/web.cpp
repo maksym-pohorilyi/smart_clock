@@ -66,6 +66,13 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
 </section>
 
+<section><h2>Вигляд</h2>
+<label for="pal">Денна палітра</label>
+<div class="row"><select id="pal"><option value="0">Пісок (світла)</option><option value="1">Мʼята (світла)</option><option value="2">Нічне море (темна)</option><option value="3">Ліс (темна)</option><option value="4">Випадкова — щодня нова</option><option value="5" id="myopt">Моя (збережена)</option></select></div>
+<div class="row" style="margin-top:8px"><button id="reroll">Інша випадкова</button><button id="keep">Залишити цю</button></div>
+<div class="hint">Вночі завжди темна. «Інша випадкова» — нові кольори просто зараз. «Залишити цю» — поточна випадкова стає постійною палітрою «Моя».</div>
+</section>
+
 <section><h2>Опади</h2>
 <label for="pop">Показувати ймовірність опадів від, %</label>
 <input type="number" id="pop" min="0" max="100" step="5">
@@ -97,7 +104,8 @@ async function load(){
   loc={city:s.city,lat:s.lat,lon:s.lon};showLoc();
   for(let i=0;i<7;i++){$('u'+i).value=s.nightUntil[i];$('f'+i).value=s.nightFrom[i];$('c'+i).checked=s.chimeDays[i];}
   $('vol').value=s.chimeVolume;$('volv').textContent=s.chimeVolume;
-  $('pop').value=s.popMin;
+  $('myopt').hidden=!s.hasMyPalette;$('myopt').disabled=!s.hasMyPalette;
+  $('pop').value=s.popMin;$('pal').value=s.dayPalette;
   $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;
   $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
   $('tokh').textContent=s.hasToken?'Токен збережено на годиннику. Щоб замінити — встав новий.':'Токен ще не задано — без нього тривоги не працюють.';
@@ -120,12 +128,14 @@ $('find').onclick=async()=>{
 $('tRaid').onclick=()=>fetch('/api/alerttest?kind=2',{method:'POST'});
 $('tYel').onclick=()=>fetch('/api/alerttest?kind=1',{method:'POST'});
 $('tClear').onclick=()=>fetch('/api/alerttest?kind=0',{method:'POST'});
+$('keep').onclick=async()=>{const r=await fetch('/api/keep',{method:'POST'});msg(r.ok?'Палітру збережено як «Моя» ✓':'Помилка');load();};
+$('reroll').onclick=async()=>{$('pal').value=4;await fetch('/api/reroll',{method:'POST'});msg('Нові випадкові кольори ✓');};
 $('test').onclick=()=>fetch('/api/chime?vol='+$('vol').value,{method:'POST'});
 $('save').onclick=async()=>{
   const r7=f=>[0,1,2,3,4,5,6].map(f);
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
-    chimeVolume:+$('vol').value,popMin:+$('pop').value,
+    chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,
     alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked};
   const t=$('tok').value.trim();if(t)body.alertToken=t;
   const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -153,6 +163,8 @@ static void handleGet() {
   }
   d["chimeVolume"] = settings.chimeVolume;
   d["popMin"] = settings.popMin;
+  d["dayPalette"] = settings.dayPalette;
+  d["hasMyPalette"] = settings.hasMyPalette;
   d["alertsOn"] = settings.alertsOn;
   d["locUid"] = settings.locUid;
   d["locName"] = settings.locName;
@@ -190,6 +202,8 @@ static void handlePost() {
   }
   settings.chimeVolume = constrain(d["chimeVolume"] | settings.chimeVolume, 1, 10);
   settings.popMin      = constrain(d["popMin"] | settings.popMin, 0, 100);
+  settings.dayPalette  = constrain(d["dayPalette"] | settings.dayPalette, 0, 5);
+  if (settings.dayPalette == 5 && !settings.hasMyPalette) settings.dayPalette = 2;
   settings.alertsOn    = d["alertsOn"] | settings.alertsOn;
   settings.locUid      = max(1, (int)(d["locUid"] | settings.locUid));
   strlcpy(settings.locName, d["locName"] | settings.locName, sizeof(settings.locName));
@@ -214,12 +228,28 @@ static void handleAlertTest() {
   testAlert(constrain(server.arg("kind").toInt(), 0, 2));
 }
 
+static void handleKeep() {
+  keepRandomPalette();
+  server.send(200, "application/json", "{\"ok\":true}");
+  onSettingsChanged(false);
+}
+
+static void handleReroll() {
+  settings.dayPalette = 4;
+  settings.randOffset++;
+  settingsSave();
+  server.send(200, "application/json", "{\"ok\":true}");
+  onSettingsChanged(false);
+}
+
 void webBegin() {
   server.on("/", HTTP_GET, handlePage);
   server.on("/api/settings", HTTP_GET, handleGet);
   server.on("/api/settings", HTTP_POST, handlePost);
   server.on("/api/chime", HTTP_POST, handleChime);
   server.on("/api/alerttest", HTTP_POST, handleAlertTest);
+  server.on("/api/reroll", HTTP_POST, handleReroll);
+  server.on("/api/keep", HTTP_POST, handleKeep);
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
   server.begin();
   if (MDNS.begin("smartclock")) MDNS.addService("http", "tcp", 80);

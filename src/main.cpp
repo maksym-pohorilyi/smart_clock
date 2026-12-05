@@ -53,30 +53,81 @@ const int DATE_Y = 112;
 TFT_eSPI tft;
 TFT_eSprite timeSpr(&tft);   // час малюємо в спрайт — без мерехтіння
 
-uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_BAD, C_RAIN, C_OK, C_YELLOW;
+uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_SUN, C_BAD, C_RAIN, C_OK, C_YELLOW, C_CLOUD;
 bool nightMode = false;
 
 // День: "Темна графіт" (остаточну денну палітру оберемо пізніше)
 // Ніч: чорне тло, все тьмяне — підсвітку цього екрана приглушити не можна
+// Колір з HEX-числа, напр. 0xF6F4EF
+uint16_t hex(uint32_t c) { return tft.color565(c >> 16, (c >> 8) & 0xFF, c & 0xFF); }
+
+struct Palette { uint32_t bg, card, ink, muted, dim, time, sun, rain, cloud; };
+
+// Денні палітри. Номер = settings.dayPalette (4 = випадкова)
+const Palette DAY_PALETTES[4] = {
+  // фон       картки    текст     підписи   тьмяне    час       сонце     опади     хмари
+  {0xEAD9C6, 0xFFF8EF, 0x2B1E16, 0x6B5446, 0xCDB9A6, 0xC0502E, 0xE0900A, 0x1F5FD0, 0x9C8F84},  // 0 Пісок
+  {0xCFE6DC, 0xF4FBF7, 0x0F2A22, 0x3E5E54, 0xA9C6BB, 0x16795B, 0xE0900A, 0x1F5FD0, 0x8AA39A},  // 1 Мʼята
+  {0x0F1A2E, 0x18263F, 0xE6ECF5, 0x9DABC2, 0x34425C, 0xFFB547, 0xFFB547, 0x7AB8FF, 0xC3CDDC},  // 2 Нічне море
+  {0x13201A, 0x1C2E25, 0xE5EEE8, 0x9DB3A6, 0x34473D, 0x8FD694, 0xF2B84B, 0x7AB8FF, 0xC5D3CA},  // 3 Ліс
+};
+
+// HSL (відтінок 0..360, насиченість і світлість 0..100) -> 0xRRGGBB
+uint32_t hsl(float h, float sat, float l) {
+  h = fmodf(h + 360.0f, 360.0f); sat /= 100.0f; l /= 100.0f;
+  float c = (1 - fabsf(2 * l - 1)) * sat;
+  float x = c * (1 - fabsf(fmodf(h / 60.0f, 2) - 1));
+  float m = l - c / 2, r = 0, g = 0, b = 0;
+  if (h < 60)       { r = c; g = x; }
+  else if (h < 120) { r = x; g = c; }
+  else if (h < 180) { g = c; b = x; }
+  else if (h < 240) { g = x; b = c; }
+  else if (h < 300) { r = x; b = c; }
+  else              { r = c; b = x; }
+  return ((uint32_t)((r + m) * 255) << 16) | ((uint32_t)((g + m) * 255) << 8) | (uint32_t)((b + m) * 255);
+}
+
+// Випадкова спокійна палітра: залежить від дня року і лічильника кнопки "Інша",
+// тож протягом дня (і після перезавантаження) лишається тією самою
+Palette randomPalette() {
+  int day = 0;
+  tm t;
+  if (getLocalTime(&t, 0)) day = t.tm_yday;
+  uint32_t seed = day * 7919u + settings.randOffset * 104729u + 12345u;
+  float h = (seed * 2654435761u >> 8) % 360;          // основний відтінок
+  float acc = h + 25 + (seed >> 3) % 40;              // акцент — сусідній відтінок
+  bool light = ((seed >> 5) & 1) == 0;
+  if (light)
+    return { hsl(h, 32, 84), hsl(h, 40, 96), hsl(h, 35, 14), hsl(h, 18, 36), hsl(h, 20, 70),
+             hsl(acc, 55, 36), 0xE0900A, 0x1F5FD0, hsl(h, 10, 60) };
+  return   { hsl(h, 28, 11), hsl(h, 24, 17), hsl(h, 15, 91), hsl(h, 14, 66), hsl(h, 16, 28),
+             hsl(acc, 65, 66), 0xF2B84B, 0x7AB8FF, hsl(h, 10, 78) };
+}
+
+// Нічна — чорне тло, все тьмяне (підсвітку цього екрана приглушити не можна)
+const Palette NIGHT_PALETTE =
+  {0x000000, 0x101113, 0x787C84, 0x60646C, 0x303237, 0x966C1E, 0x966C1E, 0x4669AA, 0x6A6E75};
+
+// Кнопка "Залишити цю": поточна випадкова палітра стає постійною "Моя"
+void keepRandomPalette() {
+  static_assert(sizeof(Palette) == sizeof(settings.myPalette), "розмір палітри");
+  Palette p = randomPalette();
+  memcpy(settings.myPalette, &p, sizeof(p));
+  settings.hasMyPalette = true;
+  settings.dayPalette = 5;
+  settingsSave();
+}
+
 void applyPalette(bool night) {
   nightMode = night;
-  if (!night) {
-    C_BG    = tft.color565(21, 24, 29);
-    C_CARD  = tft.color565(34, 38, 45);
-    C_INK   = tft.color565(232, 234, 237);
-    C_MUTED = tft.color565(163, 169, 179);
-    C_DIM   = tft.color565(70, 74, 82);
-    C_TIME  = tft.color565(242, 184, 75);
-    C_RAIN  = tft.color565(110, 168, 254);
-  } else {
-    C_BG    = TFT_BLACK;
-    C_CARD  = tft.color565(16, 17, 19);
-    C_INK   = tft.color565(120, 124, 132);
-    C_MUTED = tft.color565(96, 100, 108);
-    C_DIM   = tft.color565(48, 50, 55);
-    C_TIME  = tft.color565(150, 108, 30);
-    C_RAIN  = tft.color565(70, 105, 170);
-  }
+  Palette p;
+  if (night)                                                 p = NIGHT_PALETTE;
+  else if (settings.dayPalette == 4)                         p = randomPalette();
+  else if (settings.dayPalette == 5 && settings.hasMyPalette) memcpy(&p, settings.myPalette, sizeof(p));
+  else                                                       p = DAY_PALETTES[constrain(settings.dayPalette, 0, 3)];
+  C_BG = hex(p.bg); C_CARD = hex(p.card); C_INK = hex(p.ink); C_MUTED = hex(p.muted);
+  C_DIM = hex(p.dim); C_TIME = hex(p.time); C_SUN = hex(p.sun); C_RAIN = hex(p.rain);
+  C_CLOUD = hex(p.cloud);
   if (!night) {
     C_BAD    = tft.color565(229, 56, 59);
     C_OK     = tft.color565(46, 158, 91);
@@ -287,27 +338,27 @@ int drawDrop(int x, int cy, int h, uint16_t col, uint16_t bg) {
 void drawWeatherIcon(int code, bool isDay, int cx, int cy, int s, uint16_t bg) {
   int w = max(2, s / 10);
   if (code == 0) {
-    if (isDay) iconSun(cx, cy, s, C_TIME, bg); else iconMoon(cx, cy, s, C_INK, bg);
+    if (isDay) iconSun(cx, cy, s, C_SUN, bg); else iconMoon(cx, cy, s, C_CLOUD, bg);
   } else if (code <= 2) {
-    if (isDay) iconSun(cx - s * 18 / 100, cy - s * 15 / 100, s * 75 / 100, C_TIME, bg);
+    if (isDay) iconSun(cx - s * 18 / 100, cy - s * 15 / 100, s * 75 / 100, C_SUN, bg);
     else       iconMoon(cx - s * 15 / 100, cy - s * 15 / 100, s * 75 / 100, C_MUTED, bg);
-    iconCloud(cx + s * 8 / 100, cy + s * 10 / 100, s * 80 / 100, C_INK, bg);
+    iconCloud(cx + s * 8 / 100, cy + s * 10 / 100, s * 80 / 100, C_CLOUD, bg);
   } else if (code == 3) {
-    iconCloud(cx, cy, s, C_INK, bg);
+    iconCloud(cx, cy, s, C_CLOUD, bg);
   } else if (code <= 48) {   // туман — три смуги
     for (int i = -1; i <= 1; i++)
-      tft.drawWideLine(cx - s * 35 / 100, cy + i * s * 22 / 100, cx + s * 35 / 100, cy + i * s * 22 / 100, w, C_MUTED, bg);
+      tft.drawWideLine(cx - s * 35 / 100, cy + i * s * 22 / 100, cx + s * 35 / 100, cy + i * s * 22 / 100, w, C_CLOUD, bg);
   } else if (code >= 71 && code <= 77 || code == 85 || code == 86) {   // сніг
-    iconCloud(cx, cy - s * 15 / 100, s, C_INK, bg);
+    iconCloud(cx, cy - s * 15 / 100, s, C_CLOUD, bg);
     for (int i = -1; i <= 1; i++)
       tft.fillSmoothCircle(cx + i * s * 25 / 100, cy + s * 35 / 100 + (i == 0 ? s / 10 : 0), max(1, s / 14), C_INK, bg);
   } else if (code >= 95) {   // гроза
-    iconCloud(cx, cy - s * 15 / 100, s, C_INK, bg);
-    tft.drawWideLine(cx + s * 5 / 100, cy + s * 18 / 100, cx - s * 8 / 100, cy + s * 34 / 100, w, C_TIME, bg);
-    tft.drawWideLine(cx - s * 8 / 100, cy + s * 34 / 100, cx + s * 8 / 100, cy + s * 34 / 100, w, C_TIME, bg);
-    tft.drawWideLine(cx + s * 8 / 100, cy + s * 34 / 100, cx - s * 5 / 100, cy + s * 50 / 100, w, C_TIME, bg);
+    iconCloud(cx, cy - s * 15 / 100, s, C_CLOUD, bg);
+    tft.drawWideLine(cx + s * 5 / 100, cy + s * 18 / 100, cx - s * 8 / 100, cy + s * 34 / 100, w, C_SUN, bg);
+    tft.drawWideLine(cx - s * 8 / 100, cy + s * 34 / 100, cx + s * 8 / 100, cy + s * 34 / 100, w, C_SUN, bg);
+    tft.drawWideLine(cx + s * 8 / 100, cy + s * 34 / 100, cx - s * 5 / 100, cy + s * 50 / 100, w, C_SUN, bg);
   } else {   // мряка, дощ, злива
-    iconCloud(cx, cy - s * 15 / 100, s, C_INK, bg);
+    iconCloud(cx, cy - s * 15 / 100, s, C_CLOUD, bg);
     for (int i = -1; i <= 1; i++)
       tft.drawWideLine(cx + i * s * 22 / 100 + s / 12, cy + s * 22 / 100, cx + i * s * 22 / 100 - s / 12, cy + s * 44 / 100, w, C_RAIN, bg);
   }
@@ -647,17 +698,25 @@ void loop() {
       lastDay = t.tm_mday;
       drawDate(t);
     }
+    // Випадкова палітра: новий день — нові кольори
+    static int paletteDay = -1;
+    if (settings.dayPalette == 4 && !nightMode && t.tm_yday != paletteDay) {
+      bool firstTime = paletteDay == -1;
+      paletteDay = t.tm_yday;
+      if (!firstTime) { applyPalette(false); fullRedraw(); }
+    }
     // Погода: на початку кожної години (точки прогнозу зсуваються),
     // а якщо не вдалося — повтор раз на 5 хвилин
     if (needWeatherFetch) {   // нове місто — завантажуємо погоду одразу
       needWeatherFetch = false;
       lastWeatherHour = -1;
     }
-    if (needRedraw) {
+    if (needRedraw) {   // змінились налаштування: палітра, поріг опадів, тривоги...
       needRedraw = false;
-      statusForce = true;
-      drawSyncStatus();
-      if (isNightNow(t) == nightMode) drawWeather();   // інакше перемалює перемикач день/ніч
+      if (isNightNow(t) == nightMode) {   // інакше все перемалює перемикач день/ніч
+        applyPalette(nightMode);
+        fullRedraw();
+      }
     }
     bool newHour = t.tm_hour != lastWeatherHour;
     bool retry = weatherFailed && millis() - lastWeatherTry > 5UL * 60 * 1000;

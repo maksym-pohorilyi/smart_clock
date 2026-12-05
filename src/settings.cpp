@@ -27,6 +27,9 @@ void settingsLoad() {
   settings.chimeDays   = prefs.getUChar("chDays", 0x7F);   // за замовчуванням усі дні
   settings.chimeVolume = prefs.getInt("vol", 3);
   settings.popMin      = prefs.getInt("popMin", 20);
+  settings.dayPalette  = prefs.getInt("dayPal", 2);
+  settings.randOffset  = prefs.getInt("randOff", 0);
+  settings.hasMyPalette = prefs.getBytes("myPal", settings.myPalette, sizeof(settings.myPalette)) == sizeof(settings.myPalette);
   settings.alertsOn    = prefs.getBool("alOn", true);
   String tok = prefs.getString("alTok", "");
   strlcpy(settings.alertToken, tok.c_str(), sizeof(settings.alertToken));
@@ -47,6 +50,9 @@ void settingsSave() {
   prefs.putUChar("chDays", settings.chimeDays);
   prefs.putInt("vol", settings.chimeVolume);
   prefs.putInt("popMin", settings.popMin);
+  prefs.putInt("dayPal", settings.dayPalette);
+  prefs.putInt("randOff", settings.randOffset);
+  if (settings.hasMyPalette) prefs.putBytes("myPal", settings.myPalette, sizeof(settings.myPalette));
   prefs.putBool("alOn", settings.alertsOn);
   prefs.putString("alTok", settings.alertToken);
   prefs.putInt("locUid", settings.locUid);

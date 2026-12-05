@@ -15,6 +15,10 @@ struct Settings {
   uint8_t chimeDays;      // біт на день: сигнал у цей день (біт 0 = понеділок)
   int   chimeVolume;   // гучність 1..10
   int   popMin;        // поріг показу ймовірності опадів, %
+  int   dayPalette;    // денна палітра: 0 Пісок, 1 Мʼята, 2 Нічне море, 3 Ліс, 4 випадкова, 5 моя
+  int   randOffset;    // лічильник кнопки "Інша" для випадкової палітри
+  uint32_t myPalette[9];   // збережена випадкова палітра (dayPalette = 5)
+  bool  hasMyPalette;
   // Тривоги
   bool  alertsOn;          // відстежувати тривоги
   char  alertToken[128];   // токен API alerts.in.ua
