@@ -27,6 +27,13 @@ void settingsLoad() {
   settings.chimeDays   = prefs.getUChar("chDays", 0x7F);   // за замовчуванням усі дні
   settings.chimeVolume = prefs.getInt("vol", 3);
   settings.popMin      = prefs.getInt("popMin", 20);
+  settings.alertsOn    = prefs.getBool("alOn", true);
+  String tok = prefs.getString("alTok", "");
+  strlcpy(settings.alertToken, tok.c_str(), sizeof(settings.alertToken));
+  settings.locUid      = prefs.getInt("locUid", 1473);   // м. Черкаси та Черкаська громада
+  String ln = prefs.getString("locName", "м. Черкаси");
+  strlcpy(settings.locName, ln.c_str(), sizeof(settings.locName));
+  settings.alertSoundNight = prefs.getBool("alNight", true);
   prefs.end();
 }
 
@@ -40,5 +47,10 @@ void settingsSave() {
   prefs.putUChar("chDays", settings.chimeDays);
   prefs.putInt("vol", settings.chimeVolume);
   prefs.putInt("popMin", settings.popMin);
+  prefs.putBool("alOn", settings.alertsOn);
+  prefs.putString("alTok", settings.alertToken);
+  prefs.putInt("locUid", settings.locUid);
+  prefs.putString("locName", settings.locName);
+  prefs.putBool("alNight", settings.alertSoundNight);
   prefs.end();
 }

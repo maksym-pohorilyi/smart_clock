@@ -1,6 +1,6 @@
 // ============================================
-//  Напів-розумний годинник — крок 6
-//  Сторінка налаштувань у браузері
+//  Напів-розумний годинник — крок 7
+//  Повітряні тривоги (alerts.in.ua) для своєї громади
 //  (погода, час, WiFi, нічний режим, сигнал — з попередніх кроків)
 // ============================================
 #include <Arduino.h>
@@ -13,6 +13,8 @@
 #include "fonts/FontSmall.h"   // Rubik Medium 12 — статус-бар, підписи
 #include "fonts/FontTemp.h"    // Rubik Bold 24 — температура "Зараз"
 #include "fonts/FontNum.h"     // Rubik Bold 14 — температури прогнозу
+#include "fonts/FontBig.h"     // Rubik Bold 26 — повноекранне сповіщення
+#include "alerts.h"
 #include "weather.h"
 #include "settings.h"
 #include "web.h"
@@ -51,7 +53,7 @@ const int DATE_Y = 112;
 TFT_eSPI tft;
 TFT_eSprite timeSpr(&tft);   // час малюємо в спрайт — без мерехтіння
 
-uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_BAD, C_RAIN;
+uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_BAD, C_RAIN, C_OK, C_YELLOW;
 bool nightMode = false;
 
 // День: "Темна графіт" (остаточну денну палітру оберемо пізніше)
@@ -75,7 +77,15 @@ void applyPalette(bool night) {
     C_TIME  = tft.color565(150, 108, 30);
     C_RAIN  = tft.color565(70, 105, 170);
   }
-  C_BAD = tft.color565(229, 56, 59);
+  if (!night) {
+    C_BAD    = tft.color565(229, 56, 59);
+    C_OK     = tft.color565(46, 158, 91);
+    C_YELLOW = tft.color565(224, 176, 0);
+  } else {
+    C_BAD    = tft.color565(170, 40, 42);
+    C_OK     = tft.color565(30, 105, 60);
+    C_YELLOW = tft.color565(150, 118, 0);
+  }
 }
 
 // Чи зараз ніч. Рядок дня D описує ніч з вечора D до ранку D+1, тому перевіряємо
@@ -120,6 +130,15 @@ void playChime(int volume) {
 
 void chime() { playChime(settings.chimeVolume); }
 
+// Сирена тривоги: ~3 секунди, на 3 кроки гучніше за щогодинний сигнал
+void alertSound() {
+  int vol = min(10, settings.chimeVolume + 3);
+  for (int i = 0; i < 5; i++) {
+    tone2(880, 280, vol);
+    tone2(660, 280, vol);
+  }
+}
+
 WeatherData weather;
 
 // ---------- Статус-бар ----------
@@ -153,21 +172,53 @@ bool timeIsSet() {
 
 uint32_t showIpUntil = 0;   // перші 60 с після підключення показуємо адресу сторінки
 
+// ---------- Тривоги: стан ----------
+AlertLevel alertLevel = ALERT_UNKNOWN;
+AlertError alertErr = ALERT_OK;
+
+// Перемальовуємо лише коли напис чи колір змінились — інакше він мерехтить
+String statusShown;
+uint16_t statusDotShown = 0;
+bool statusForce = true;
+
+void showStatus(const String& text, uint16_t textCol, bool withDot, uint16_t dot) {
+  if (!statusForce && text == statusShown && dot == statusDotShown) return;
+  statusForce = false;
+  statusShown = text;
+  statusDotShown = dot;
+  const int right = 320 - PAD;
+  tft.fillRect(110, STATUS_Y - 8, right - 110, 17, C_BG);
+  tft.setTextDatum(MR_DATUM);
+  tft.setTextColor(textCol, C_BG);
+  tft.drawString(text, right, STATUS_Y);
+  if (withDot) tft.fillSmoothCircle(right - tft.textWidth(text) - 9, STATUS_Y, 4, dot, C_BG);
+}
+
 void drawSyncStatus() {
   tft.loadFont(FontSmall);
-  tft.setTextDatum(MR_DATUM);
-  tft.setTextPadding(200);
+
   if (millis() < showIpUntil && WiFi.status() == WL_CONNECTED) {
-    tft.setTextColor(C_MUTED, C_BG);
-    tft.drawString("Налаштування: " + WiFi.localIP().toString(), 320 - PAD, STATUS_Y);
-  } else if (timeIsSet()) {
-    tft.setTextColor(C_MUTED, C_BG);
-    tft.drawString("Час синхронізовано", 320 - PAD, STATUS_Y);
+    showStatus("Налаштування: " + WiFi.localIP().toString(), C_MUTED, false, 0);
+  } else if (!timeIsSet()) {
+    showStatus("Синхронізація…", C_BAD, false, 0);
+  } else if (!settings.alertsOn) {
+    showStatus("Час синхронізовано", C_MUTED, false, 0);
   } else {
-    tft.setTextColor(C_BAD, C_BG);
-    tft.drawString("Синхронізація…", 320 - PAD, STATUS_Y);
+    // Кружечок стану тривоги + підпис
+    uint16_t dot = C_DIM;
+    const char* text = "Тривоги: перевіряю…";
+    switch (alertLevel) {
+      case ALERT_NONE:    dot = C_OK;     text = "Тривоги немає"; break;
+      case ALERT_YELLOW:  dot = C_YELLOW; text = "Загроза"; break;
+      case ALERT_RED:     dot = C_BAD;    text = "Повітряна тривога"; break;
+      default:
+        if (alertErr == ALERT_NO_TOKEN)   text = "Тривоги: немає токена";
+        if (alertErr == ALERT_BAD_TOKEN)  text = "Тривоги: невірний токен";
+        if (alertErr == ALERT_RATE_LIMIT) text = "Тривоги: забагато запитів";
+        if (alertErr == ALERT_NET_ERROR)  text = "Тривоги: немає звʼязку";
+    }
+    showStatus(text, alertLevel == ALERT_UNKNOWN ? C_MUTED : C_INK, true, dot);
   }
-  tft.setTextPadding(0);
   tft.unloadFont();
 }
 
@@ -441,13 +492,135 @@ void onSettingsChanged(bool locationChanged) {
   if (locationChanged) needWeatherFetch = true;
 }
 
+// ---------- Повноекранне сповіщення (10 с) ----------
+uint32_t overlayUntil = 0;
+
+// lvl: ALERT_RED — тривога, ALERT_YELLOW — загроза, ALERT_NONE — відбій
+void drawAlertOverlay(AlertLevel lvl) {
+  uint16_t bg, band, fg;
+  const char* title;
+  if (lvl == ALERT_RED) {
+    bg = nightMode ? tft.color565(150, 30, 32) : tft.color565(229, 56, 59);
+    band = tft.color565(120, 22, 24);
+    fg = nightMode ? tft.color565(220, 220, 220) : TFT_WHITE;
+    title = "ПОВІТРЯНА ТРИВОГА";
+  } else if (lvl == ALERT_YELLOW) {
+    bg = nightMode ? tft.color565(150, 118, 0) : tft.color565(240, 190, 20);
+    band = nightMode ? tft.color565(110, 86, 0) : tft.color565(200, 150, 0);
+    fg = TFT_BLACK;   // на жовтому білий текст погано читається
+    title = "ЗАГРОЗА";
+  } else {
+    bg = nightMode ? tft.color565(25, 90, 50) : tft.color565(46, 158, 91);
+    band = tft.color565(20, 75, 42);
+    fg = nightMode ? tft.color565(220, 220, 220) : TFT_WHITE;
+    title = "ВІДБІЙ ТРИВОГИ";
+  }
+  tft.fillScreen(bg);
+  tft.fillRect(0, 240 - 30, 320, 30, band);
+
+  tft.loadFont(FontBig);
+  tft.setTextColor(fg, bg);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(title, 160, 80);
+  tft.unloadFont();
+
+  tft.loadFont(FontUI);
+  tft.setTextColor(fg, bg);
+  tft.drawString(settings.locName, 160, 118);
+  tm t;
+  if (getLocalTime(&t, 0)) {
+    char buf[24];
+    snprintf(buf, sizeof(buf), lvl == ALERT_NONE ? "о %02d:%02d" : "з %02d:%02d", t.tm_hour, t.tm_min);
+    tft.drawString(buf, 160, 146);
+  }
+  tft.unloadFont();
+
+  tft.loadFont(FontSmall);
+  tft.setTextColor(fg, band);
+  tft.drawString("Повернення до годинника через 10 с", 160, 240 - 15);
+  tft.unloadFont();
+
+  overlayUntil = millis() + 10000;
+}
+
+// Звук до сповіщення. Вночі — лише якщо дозволено "Звук тривоги навіть уночі"
+void alertSoundFor(AlertLevel lvl) {
+  if (nightMode && !settings.alertSoundNight) return;
+  if (lvl == ALERT_RED) {
+    alertSound();
+  } else if (lvl == ALERT_YELLOW) {
+    int vol = min(10, settings.chimeVolume + 2);
+    for (int i = 0; i < 3; i++) { tone2(1200, 150, vol); delay(120); }
+  } else {
+    playChime(settings.chimeVolume);
+  }
+}
+
+void testAlert(int kind) {   // 2 — тривога, 1 — загроза, 0 — відбій
+  AlertLevel lvl = kind == 2 ? ALERT_RED : kind == 1 ? ALERT_YELLOW : ALERT_NONE;
+  drawAlertOverlay(lvl);
+  alertSoundFor(lvl);
+}
+
+// ---------- Основний цикл ----------
+int lastMinute = -1, lastDay = -1;
+
+void fullRedraw() {
+  tft.fillScreen(C_BG);
+  statusForce = true;
+  lastMinute = -1;
+  lastDay = -1;
+  drawWifi();
+  drawSyncStatus();
+  drawWeather();
+}
+
+void pollAlerts() {
+  static uint32_t lastPoll = 0;
+  static bool first = true;
+  if (!settings.alertsOn) { alertLevel = ALERT_UNKNOWN; return; }
+  if (WiFi.status() != WL_CONNECTED) return;
+  // Не частіше ніж раз на 20 с (3 запити на хвилину — в межах лімітів API),
+  // навіть якщо попередній запит був невдалим
+  if (lastPoll != 0 && millis() - lastPoll < 20000) return;
+  lastPoll = millis();
+
+  AlertError err;
+  AlertLevel lvl = fetchAlert(settings.alertToken, settings.locUid, err);
+  alertErr = err;
+  if (err != ALERT_OK) {
+    if (err == ALERT_NO_TOKEN || err == ALERT_BAD_TOKEN) alertLevel = ALERT_UNKNOWN;
+    // при збої мережі лишаємо останній відомий стан
+  } else {
+    AlertLevel prev = alertLevel;
+    alertLevel = lvl;
+    // Повноекранне сповіщення на кожну зміну стану (не при першому отриманні після старту)
+    if (!first && prev != ALERT_UNKNOWN && lvl != prev) {
+      Serial.printf("Тривоги: стан %d -> %d\n", prev, lvl);
+      drawAlertOverlay(lvl);
+      alertSoundFor(lvl);
+    }
+    if (err == ALERT_OK) first = false;
+  }
+  if (overlayUntil == 0) drawSyncStatus();
+}
+
 void loop() {
   webLoop();
 
-  static int lastMinute = -1, lastDay = -1, lastWeatherHour = -1;
+  static int lastWeatherHour = -1;
   static uint32_t lastWeatherTry = 0;
   static bool weatherFailed = false;
   static uint32_t lastStatus = 0;
+
+  pollAlerts();
+
+  // Поки показується сповіщення — головний екран не малюємо
+  if (overlayUntil) {
+    if (millis() < overlayUntil) { delay(50); return; }
+    overlayUntil = 0;
+    fullRedraw();
+  }
 
   if (timeIsSet()) {
     tm t;
@@ -457,12 +630,7 @@ void loop() {
     bool night = isNightNow(t);
     if (night != nightMode) {
       applyPalette(night);
-      tft.fillScreen(C_BG);
-      lastMinute = -1;
-      lastDay = -1;
-      drawWifi();
-      drawSyncStatus();
-      drawWeather();
+      fullRedraw();
       Serial.println(night ? "Нічний режим" : "Денний режим");
     }
 
@@ -487,7 +655,9 @@ void loop() {
     }
     if (needRedraw) {
       needRedraw = false;
-      if (isNightNow(t) == nightMode) drawWeather();   // інакше перемалює перемикач день/ніч нижче
+      statusForce = true;
+      drawSyncStatus();
+      if (isNightNow(t) == nightMode) drawWeather();   // інакше перемалює перемикач день/ніч
     }
     bool newHour = t.tm_hour != lastWeatherHour;
     bool retry = weatherFailed && millis() - lastWeatherTry > 5UL * 60 * 1000;

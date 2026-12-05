@@ -15,6 +15,12 @@ struct Settings {
   uint8_t chimeDays;      // біт на день: сигнал у цей день (біт 0 = понеділок)
   int   chimeVolume;   // гучність 1..10
   int   popMin;        // поріг показу ймовірності опадів, %
+  // Тривоги
+  bool  alertsOn;          // відстежувати тривоги
+  char  alertToken[128];   // токен API alerts.in.ua
+  int   locUid;            // UID локації з повного списку alerts.in.ua
+  char  locName[64];       // назва для екрана сповіщення
+  bool  alertSoundNight;   // звук тривоги навіть уночі
 };
 
 extern Settings settings;

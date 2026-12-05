@@ -54,6 +54,18 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="row"><input type="range" id="vol" min="1" max="10"><button id="test" style="flex:0">Перевірити</button></div>
 </section>
 
+<section><h2>Тривоги</h2>
+<label class="check"><input type="checkbox" id="alOn"> Відстежувати повітряні тривоги</label>
+<div class="row"><div style="flex:0 0 7em"><label for="uid">UID локації</label><input type="number" id="uid" min="1"></div>
+<div><label for="lname">Назва на екрані</label><input type="text" id="lname" maxlength="60"></div></div>
+<div class="hint">UID громади, району чи області — з <a href="https://docs.google.com/spreadsheets/d/1XnTOzcPHd1LZUrarR1Fk43FUyl8Ae6a6M7pcwDRjNdA/edit" target="_blank">повного списку локацій alerts.in.ua</a>. 1473 — м. Черкаси та Черкаська громада.</div>
+<label for="tok">Токен API alerts.in.ua</label>
+<input type="text" id="tok" autocomplete="off" spellcheck="false">
+<div class="hint" id="tokh"></div>
+<label class="check" style="margin-top:12px"><input type="checkbox" id="alNight"> Звук тривоги навіть уночі</label>
+<div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
+</section>
+
 <section><h2>Опади</h2>
 <label for="pop">Показувати ймовірність опадів від, %</label>
 <input type="number" id="pop" min="0" max="100" step="5">
@@ -86,6 +98,9 @@ async function load(){
   for(let i=0;i<7;i++){$('u'+i).value=s.nightUntil[i];$('f'+i).value=s.nightFrom[i];$('c'+i).checked=s.chimeDays[i];}
   $('vol').value=s.chimeVolume;$('volv').textContent=s.chimeVolume;
   $('pop').value=s.popMin;
+  $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;
+  $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
+  $('tokh').textContent=s.hasToken?'Токен збережено на годиннику. Щоб замінити — встав новий.':'Токен ще не задано — без нього тривоги не працюють.';
 }
 $('find').onclick=async()=>{
   const q=$('q').value.trim();if(!q)return;
@@ -102,14 +117,20 @@ $('find').onclick=async()=>{
     }
   }catch(e){$('results').textContent='Пошук недоступний (немає інтернету?)';}
 };
+$('tRaid').onclick=()=>fetch('/api/alerttest?kind=2',{method:'POST'});
+$('tYel').onclick=()=>fetch('/api/alerttest?kind=1',{method:'POST'});
+$('tClear').onclick=()=>fetch('/api/alerttest?kind=0',{method:'POST'});
 $('test').onclick=()=>fetch('/api/chime?vol='+$('vol').value,{method:'POST'});
 $('save').onclick=async()=>{
   const r7=f=>[0,1,2,3,4,5,6].map(f);
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
-    chimeVolume:+$('vol').value,popMin:+$('pop').value};
+    chimeVolume:+$('vol').value,popMin:+$('pop').value,
+    alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked};
+  const t=$('tok').value.trim();if(t)body.alertToken=t;
   const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   msg(r.ok?'Збережено ✓':'Помилка збереження');
+  if(r.ok)load();
 };
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
@@ -132,6 +153,11 @@ static void handleGet() {
   }
   d["chimeVolume"] = settings.chimeVolume;
   d["popMin"] = settings.popMin;
+  d["alertsOn"] = settings.alertsOn;
+  d["locUid"] = settings.locUid;
+  d["locName"] = settings.locName;
+  d["alertSoundNight"] = settings.alertSoundNight;
+  d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
   String out;
   serializeJson(d, out);
   server.send(200, "application/json", out);
@@ -164,6 +190,12 @@ static void handlePost() {
   }
   settings.chimeVolume = constrain(d["chimeVolume"] | settings.chimeVolume, 1, 10);
   settings.popMin      = constrain(d["popMin"] | settings.popMin, 0, 100);
+  settings.alertsOn    = d["alertsOn"] | settings.alertsOn;
+  settings.locUid      = max(1, (int)(d["locUid"] | settings.locUid));
+  strlcpy(settings.locName, d["locName"] | settings.locName, sizeof(settings.locName));
+  settings.alertSoundNight = d["alertSoundNight"] | settings.alertSoundNight;
+  if (d["alertToken"].is<const char*>())
+    strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
   settingsSave();
   Serial.println("Налаштування збережено");
 
@@ -177,11 +209,17 @@ static void handleChime() {
   playChime(vol);
 }
 
+static void handleAlertTest() {
+  server.send(200, "application/json", "{\"ok\":true}");
+  testAlert(constrain(server.arg("kind").toInt(), 0, 2));
+}
+
 void webBegin() {
   server.on("/", HTTP_GET, handlePage);
   server.on("/api/settings", HTTP_GET, handleGet);
   server.on("/api/settings", HTTP_POST, handlePost);
   server.on("/api/chime", HTTP_POST, handleChime);
+  server.on("/api/alerttest", HTTP_POST, handleAlertTest);
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
   server.begin();
   if (MDNS.begin("smartclock")) MDNS.addService("http", "tcp", 80);
