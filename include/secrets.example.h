@@ -8,3 +8,8 @@
 
 #define WIFI_SSID "НАЗВА_МЕРЕЖІ"
 #define WIFI_PASS "ПАРОЛЬ"
+
+// Координати для погоди (тут — Київ). Свої можна взяти з Google Maps:
+// правий клік на місці → перший рядок меню (широта, довгота)
+#define WEATHER_LAT 50.4501
+#define WEATHER_LON 30.5234
