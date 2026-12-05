@@ -1,7 +1,7 @@
 // ============================================
-//  Напів-розумний годинник — крок 5
-//  Нічний режим + щогодинний сигнал
-//  (погода, час, WiFi — з попередніх кроків)
+//  Напів-розумний годинник — крок 6
+//  Сторінка налаштувань у браузері
+//  (погода, час, WiFi, нічний режим, сигнал — з попередніх кроків)
 // ============================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -14,14 +14,13 @@
 #include "fonts/FontTemp.h"    // Rubik Bold 24 — температура "Зараз"
 #include "fonts/FontNum.h"     // Rubik Bold 14 — температури прогнозу
 #include "weather.h"
+#include "settings.h"
+#include "web.h"
 
 #if __has_include("secrets.h")
   #include "secrets.h"
 #else
   #error "Немає include/secrets.h: скопіюй include/secrets.example.h у secrets.h і впиши свої дані WiFi"
-#endif
-#if !defined(WEATHER_LAT) || !defined(WEATHER_LON)
-  #error "Додай у include/secrets.h рядки WEATHER_LAT і WEATHER_LON (див. secrets.example.h)"
 #endif
 
 // Київ: зимовий/літній час перемикається автоматично
@@ -33,12 +32,8 @@ const char* DAYS[]   = {"Неділя", "Понеділок", "Вівторок"
 const char* MONTHS[] = {"січня", "лютого", "березня", "квітня", "травня", "червня",
                         "липня", "серпня", "вересня", "жовтня", "листопада", "грудня"};
 
-// ---------- Налаштування (пізніше переїдуть у веб-сторінку) ----------
-const int  NIGHT_START = 22;      // нічний режим з 22:00
-const int  NIGHT_END   = 7;       // до 07:00
-const bool CHIME_ON    = true;    // короткий сигнал щогодини (вночі — ніколи)
-const int  CHIME_VOLUME = 30;     // гучність 1..200 (шпаруватість ШІМ з 1023)
-const int  POP_MIN     = 20;      // ймовірність опадів нижче — не показуємо
+// Налаштування (нічні години, сигнал, місто, поріг опадів) тепер
+// змінюються на сторінці http://smartclock.local — див. settings.h і web.cpp
 
 // ---------- Піни ----------
 const int PIN_BUZZER = 1;         // пасивний базер: "+" сюди, "−" на GND
@@ -83,24 +78,47 @@ void applyPalette(bool night) {
   C_BAD = tft.color565(229, 56, 59);
 }
 
-bool isNightHour(int hour) {
-  return NIGHT_START > NIGHT_END ? (hour >= NIGHT_START || hour < NIGHT_END)
-                                 : (hour >= NIGHT_START && hour < NIGHT_END);
+// Чи зараз ніч. Рядок дня D описує ніч з вечора D до ранку D+1, тому перевіряємо
+// і вчорашній рядок (його ніч може тривати зараз, зранку), і сьогоднішній (ввечері).
+bool isNightNow(const tm& t) {
+  int h = t.tm_hour;
+  int today = dayIndex(t.tm_wday);
+  int yday  = (today + 6) % 7;
+
+  // Вчорашня ніч, що триває сьогодні зранку
+  uint8_t yf = settings.nightFrom[yday], yu = settings.nightUntil[yday];
+  if (yf != NIGHT_OFF) {
+    if (yf >= 12 && h < yu) return true;               // почалась учора ввечері
+    if (yf < 12 && h >= yf && h < yu) return true;     // почалась уже після півночі
+  }
+  // Сьогоднішня ніч, що починається ввечері
+  uint8_t tf = settings.nightFrom[today];
+  if (tf != NIGHT_OFF && tf >= 12 && h >= tf) return true;
+  return false;
+}
+
+bool chimeToday(const tm& t) {
+  return settings.chimeDays >> dayIndex(t.tm_wday) & 1;
 }
 
 // ---------- Базер ----------
-void tone2(int freq, int ms) {
+// Гучність 1..10 -> шпаруватість ШІМ (з 1023). Пасивний базер гучнішає нелінійно.
+const int VOLUME_DUTY[10] = {4, 8, 15, 25, 40, 60, 85, 115, 150, 200};
+
+void tone2(int freq, int ms, int volume) {
   ledcWriteTone(BUZZ_CH, freq);
-  ledcWrite(BUZZ_CH, CHIME_VOLUME);   // тихо: шпаруватість кілька відсотків
+  ledcWrite(BUZZ_CH, VOLUME_DUTY[constrain(volume, 1, 10) - 1]);
   delay(ms);
   ledcWrite(BUZZ_CH, 0);
 }
 
-void chime() {
-  tone2(1568, 70);    // G6
+void playChime(int volume) {
+  tone2(1568, 70, volume);    // G6
   delay(30);
-  tone2(2093, 110);   // C7
+  tone2(2093, 110, volume);   // C7
 }
+
+void chime() { playChime(settings.chimeVolume); }
 
 WeatherData weather;
 
@@ -133,11 +151,16 @@ bool timeIsSet() {
   return time(nullptr) > 1700000000;   // будь-що після листопада 2023 = час уже отримано
 }
 
+uint32_t showIpUntil = 0;   // перші 60 с після підключення показуємо адресу сторінки
+
 void drawSyncStatus() {
   tft.loadFont(FontSmall);
   tft.setTextDatum(MR_DATUM);
-  tft.setTextPadding(150);
-  if (timeIsSet()) {
+  tft.setTextPadding(200);
+  if (millis() < showIpUntil && WiFi.status() == WL_CONNECTED) {
+    tft.setTextColor(C_MUTED, C_BG);
+    tft.drawString("Налаштування: " + WiFi.localIP().toString(), 320 - PAD, STATUS_Y);
+  } else if (timeIsSet()) {
     tft.setTextColor(C_MUTED, C_BG);
     tft.drawString("Час синхронізовано", 320 - PAD, STATUS_Y);
   } else {
@@ -286,7 +309,7 @@ void drawWeather() {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_MUTED, C_CARD);
     tft.drawString(h.label, cx, CARDS_Y + 9);
-    if (h.pop >= POP_MIN) {
+    if (h.pop >= settings.popMin) {
       uint16_t col = h.pop >= 50 ? C_RAIN : C_MUTED;
       String txt = String(h.pop) + "%";
       int w = 8 + 2 + tft.textWidth(txt);          // крапля + відступ + текст
@@ -316,7 +339,7 @@ void drawWeather() {
   String range = fmtTemp(weather.tomMin) + " … " + fmtTemp(weather.tomMax);
   String desc  = weatherText(weather.tomCode);
   String pop   = String(weather.tomPop) + "%";
-  bool showPop = weather.tomPop >= POP_MIN;
+  bool showPop = weather.tomPop >= settings.popMin;
 
   tft.loadFont(FontSmall);
   int x = PAD + 8 + tft.textWidth("ЗАВТРА") + 10;
@@ -380,7 +403,8 @@ void connectWifi() {
 void setup() {
   Serial.begin(115200);
   delay(800);
-  Serial.println("\n=== Годинник: крок 3, Rubik + розкладка ===");
+  Serial.println("\n=== Годинник: крок 6, сторінка налаштувань ===");
+  settingsLoad();
 
   tft.init();
   tft.setRotation(1);
@@ -394,7 +418,6 @@ void setup() {
   ledcSetup(BUZZ_CH, 2000, 10);
   ledcAttachPin(PIN_BUZZER, BUZZ_CH);
   ledcWrite(BUZZ_CH, 0);
-  chime();   // перевірка базера при старті
 
   drawTime("--:--", C_DIM);
   drawWifi();
@@ -403,10 +426,24 @@ void setup() {
 
   connectWifi();
   drawWifi();
+  webBegin();
+  if (WiFi.status() == WL_CONNECTED) showIpUntil = millis() + 60000;
+  drawSyncStatus();
   configTzTime(TZ_KYIV, NTP_1, NTP_2);   // далі ESP32 сам періодично пересинхронізовує
 }
 
+// ---------- Зміни зі сторінки налаштувань ----------
+volatile bool needWeatherFetch = false;
+volatile bool needRedraw = false;
+
+void onSettingsChanged(bool locationChanged) {
+  needRedraw = true;                    // поріг опадів, нічні години
+  if (locationChanged) needWeatherFetch = true;
+}
+
 void loop() {
+  webLoop();
+
   static int lastMinute = -1, lastDay = -1, lastWeatherHour = -1;
   static uint32_t lastWeatherTry = 0;
   static bool weatherFailed = false;
@@ -417,7 +454,7 @@ void loop() {
     getLocalTime(&t, 0);
 
     // Перемикання день/ніч — повністю перемальовуємо екран
-    bool night = isNightHour(t.tm_hour);
+    bool night = isNightNow(t);
     if (night != nightMode) {
       applyPalette(night);
       tft.fillScreen(C_BG);
@@ -431,7 +468,7 @@ void loop() {
 
     if (t.tm_min != lastMinute) {
       // Щогодинний сигнал (не при старті і не вночі)
-      if (CHIME_ON && t.tm_min == 0 && lastMinute != -1 && !nightMode) chime();
+      if (chimeToday(t) && t.tm_min == 0 && lastMinute != -1 && !nightMode) chime();
       lastMinute = t.tm_min;
       char hhmm[6];
       snprintf(hhmm, sizeof(hhmm), "%02d:%02d", t.tm_hour, t.tm_min);
@@ -444,13 +481,21 @@ void loop() {
     }
     // Погода: на початку кожної години (точки прогнозу зсуваються),
     // а якщо не вдалося — повтор раз на 5 хвилин
+    if (needWeatherFetch) {   // нове місто — завантажуємо погоду одразу
+      needWeatherFetch = false;
+      lastWeatherHour = -1;
+    }
+    if (needRedraw) {
+      needRedraw = false;
+      if (isNightNow(t) == nightMode) drawWeather();   // інакше перемалює перемикач день/ніч нижче
+    }
     bool newHour = t.tm_hour != lastWeatherHour;
     bool retry = weatherFailed && millis() - lastWeatherTry > 5UL * 60 * 1000;
     if ((newHour || retry) && WiFi.status() == WL_CONNECTED) {
       lastWeatherHour = t.tm_hour;
       lastWeatherTry = millis();
       WeatherData fresh;
-      if (fetchWeather(WEATHER_LAT, WEATHER_LON, fresh)) {
+      if (fetchWeather(settings.lat, settings.lon, fresh)) {
         weather = fresh;
         weatherFailed = false;
         drawWeather();
