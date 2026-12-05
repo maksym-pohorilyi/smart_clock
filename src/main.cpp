@@ -1,6 +1,7 @@
 // ============================================
-//  Напів-розумний годинник — крок 4
-//  Погода з Open-Meteo: зараз, прогноз по годинах, завтра
+//  Напів-розумний годинник — крок 5
+//  Нічний режим + щогодинний сигнал
+//  (погода, час, WiFi — з попередніх кроків)
 // ============================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -32,6 +33,17 @@ const char* DAYS[]   = {"Неділя", "Понеділок", "Вівторок"
 const char* MONTHS[] = {"січня", "лютого", "березня", "квітня", "травня", "червня",
                         "липня", "серпня", "вересня", "жовтня", "листопада", "грудня"};
 
+// ---------- Налаштування (пізніше переїдуть у веб-сторінку) ----------
+const int  NIGHT_START = 22;      // нічний режим з 22:00
+const int  NIGHT_END   = 7;       // до 07:00
+const bool CHIME_ON    = true;    // короткий сигнал щогодини (вночі — ніколи)
+const int  CHIME_VOLUME = 30;     // гучність 1..200 (шпаруватість ШІМ з 1023)
+const int  POP_MIN     = 20;      // ймовірність опадів нижче — не показуємо
+
+// ---------- Піни ----------
+const int PIN_BUZZER = 1;         // пасивний базер: "+" сюди, "−" на GND
+const int BUZZ_CH    = 0;         // канал ШІМ для базера
+
 // ---------- Розкладка (320x240) ----------
 const int PAD = 10;
 const int STATUS_Y = 12;                       // центр статус-бару
@@ -44,8 +56,51 @@ const int DATE_Y = 112;
 TFT_eSPI tft;
 TFT_eSprite timeSpr(&tft);   // час малюємо в спрайт — без мерехтіння
 
-// Робоча палітра "Темна графіт" (остаточну оберемо пізніше)
 uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_BAD, C_RAIN;
+bool nightMode = false;
+
+// День: "Темна графіт" (остаточну денну палітру оберемо пізніше)
+// Ніч: чорне тло, все тьмяне — підсвітку цього екрана приглушити не можна
+void applyPalette(bool night) {
+  nightMode = night;
+  if (!night) {
+    C_BG    = tft.color565(21, 24, 29);
+    C_CARD  = tft.color565(34, 38, 45);
+    C_INK   = tft.color565(232, 234, 237);
+    C_MUTED = tft.color565(163, 169, 179);
+    C_DIM   = tft.color565(70, 74, 82);
+    C_TIME  = tft.color565(242, 184, 75);
+    C_RAIN  = tft.color565(110, 168, 254);
+  } else {
+    C_BG    = TFT_BLACK;
+    C_CARD  = tft.color565(16, 17, 19);
+    C_INK   = tft.color565(120, 124, 132);
+    C_MUTED = tft.color565(96, 100, 108);
+    C_DIM   = tft.color565(48, 50, 55);
+    C_TIME  = tft.color565(150, 108, 30);
+    C_RAIN  = tft.color565(70, 105, 170);
+  }
+  C_BAD = tft.color565(229, 56, 59);
+}
+
+bool isNightHour(int hour) {
+  return NIGHT_START > NIGHT_END ? (hour >= NIGHT_START || hour < NIGHT_END)
+                                 : (hour >= NIGHT_START && hour < NIGHT_END);
+}
+
+// ---------- Базер ----------
+void tone2(int freq, int ms) {
+  ledcWriteTone(BUZZ_CH, freq);
+  ledcWrite(BUZZ_CH, CHIME_VOLUME);   // тихо: шпаруватість кілька відсотків
+  delay(ms);
+  ledcWrite(BUZZ_CH, 0);
+}
+
+void chime() {
+  tone2(1568, 70);    // G6
+  delay(30);
+  tone2(2093, 110);   // C7
+}
 
 WeatherData weather;
 
@@ -139,6 +194,21 @@ void iconMoon(int cx, int cy, int s, uint16_t col, uint16_t bg) {
   tft.fillSmoothCircle(cx + s * 15 / 100, cy - s * 12 / 100, s * 26 / 100, bg, bg);
 }
 
+// Крапля — позначка ймовірності опадів. x — лівий край, cy — центр, h — висота.
+// Коло внизу + трикутник, дотичний до кола, з вершиною вгорі.
+int drawDrop(int x, int cy, int h, uint16_t col, uint16_t bg) {
+  float rad = h * 0.34f;
+  float cx = x + rad;
+  float cc = cy + h * 0.5f - rad;            // центр кола
+  float apexY = cy - h * 0.5f;
+  float d = cc - apexY;                       // від вершини до центру кола
+  float th = asinf(rad / d);
+  float px = rad * cosf(th), py = rad * sinf(th);
+  tft.fillTriangle(cx, apexY, cx - px, cc - py, cx + px, cc - py, col);
+  tft.fillSmoothCircle(cx, cc, rad, col, bg);
+  return (int)(2 * rad + 1);   // ширина
+}
+
 // Іконка за кодом WMO; s — розмір у пікселях, bg — колір тла під нею
 void drawWeatherIcon(int code, bool isDay, int cx, int cy, int s, uint16_t bg) {
   int w = max(2, s / 10);
@@ -216,40 +286,69 @@ void drawWeather() {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_MUTED, C_CARD);
     tft.drawString(h.label, cx, CARDS_Y + 9);
-    tft.setTextColor(h.pop >= 50 ? C_RAIN : C_DIM, C_CARD);
-    tft.drawString(String(h.pop) + "%", cx, CARDS_Y + 56);
+    if (h.pop >= POP_MIN) {
+      uint16_t col = h.pop >= 50 ? C_RAIN : C_MUTED;
+      String txt = String(h.pop) + "%";
+      int w = 8 + 2 + tft.textWidth(txt);          // крапля + відступ + текст
+      int x = cx - w / 2;
+      x += drawDrop(x, CARDS_Y + 56, 11, col, C_CARD) + 2;
+      tft.setTextColor(col, C_CARD);
+      tft.setTextDatum(ML_DATUM);
+      tft.drawString(txt, x, CARDS_Y + 56);
+    }
   }
   tft.unloadFont();
   for (int k = 0; k < 4; k++) {
     int cx = hoursX + colW * k + colW / 2;
-    drawWeatherIcon(weather.hours[k].code, weather.hours[k].isDay, cx, CARDS_Y + 25, 16, C_CARD);
+    drawWeatherIcon(weather.hours[k].code, weather.hours[k].isDay, cx, CARDS_Y + 26, 21, C_CARD);
   }
   tft.loadFont(FontNum);
   tft.setTextColor(C_INK, C_CARD);
   tft.setTextDatum(MC_DATUM);
   for (int k = 0; k < 4; k++) {
     int cx = hoursX + colW * k + colW / 2;
-    tft.drawString(fmtTemp(weather.hours[k].temp), cx, CARDS_Y + 42);
+    tft.drawString(fmtTemp(weather.hours[k].temp), cx, CARDS_Y + 44);
   }
   tft.unloadFont();
 
-  // --- Завтра ---
+  // --- Завтра: значок і температури зліва, опис + опади — по центру решти рядка ---
   const int ty = TOMORROW_Y + TOMORROW_H / 2;
-  drawWeatherIcon(weather.tomCode, true, PAD + 70, ty, 16, C_CARD);
+  String range = fmtTemp(weather.tomMin) + " … " + fmtTemp(weather.tomMax);
+  String desc  = weatherText(weather.tomCode);
+  String pop   = String(weather.tomPop) + "%";
+  bool showPop = weather.tomPop >= POP_MIN;
+
+  tft.loadFont(FontSmall);
+  int x = PAD + 8 + tft.textWidth("ЗАВТРА") + 10;
+  tft.unloadFont();
+
+  drawWeatherIcon(weather.tomCode, true, x + 8, ty, 16, C_CARD);
+  x += 16 + 6;
   tft.loadFont(FontNum);
   tft.setTextColor(C_INK, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  String range = fmtTemp(weather.tomMin) + " … " + fmtTemp(weather.tomMax);
-  tft.drawString(range, PAD + 84, ty);
-  int afterRange = PAD + 84 + tft.textWidth(range) + 8;
+  tft.drawString(range, x, ty);
+  x += tft.textWidth(range);
   tft.unloadFont();
+
+  // Права частина рядка: від температур до краю картки
+  int areaL = x + 8, areaR = 320 - PAD - 8;
   tft.loadFont(FontSmall);
-  tft.setTextColor(weather.tomPop >= 50 ? C_RAIN : C_DIM, C_CARD);
-  tft.setTextDatum(MR_DATUM);
-  tft.drawString(String(weather.tomPop) + "%", 320 - PAD - 8, ty);
+  int descW = tft.textWidth(desc);
+  int popW  = showPop ? 8 + 2 + tft.textWidth(pop) : 0;
+  int groupW = descW + (showPop ? 6 + popW : 0);
+  x = areaL + max(0, (areaR - areaL - groupW) / 2);
+
   tft.setTextColor(C_MUTED, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString(weatherText(weather.tomCode), afterRange, ty);
+  tft.drawString(desc, x, ty);
+  x += descW + 6;
+  if (showPop) {
+    uint16_t col = weather.tomPop >= 50 ? C_RAIN : C_MUTED;
+    x += drawDrop(x, ty, 11, col, C_CARD) + 2;
+    tft.setTextColor(col, C_CARD);
+    tft.drawString(pop, x, ty);
+  }
   tft.unloadFont();
 }
 
@@ -285,19 +384,17 @@ void setup() {
 
   tft.init();
   tft.setRotation(1);
-  C_BG    = tft.color565(21, 24, 29);
-  C_CARD  = tft.color565(34, 38, 45);
-  C_INK   = tft.color565(232, 234, 237);
-  C_MUTED = tft.color565(163, 169, 179);
-  C_DIM   = tft.color565(70, 74, 82);
-  C_TIME  = tft.color565(242, 184, 75);
-  C_BAD   = tft.color565(229, 56, 59);
-  C_RAIN  = tft.color565(110, 168, 254);
+  applyPalette(false);
   tft.fillScreen(C_BG);
 
   timeSpr.setColorDepth(16);
   timeSpr.createSprite(TIME_W, TIME_H);
   timeSpr.loadFont(FontClock);   // шрифт годинника тримаємо в спрайті постійно
+
+  ledcSetup(BUZZ_CH, 2000, 10);
+  ledcAttachPin(PIN_BUZZER, BUZZ_CH);
+  ledcWrite(BUZZ_CH, 0);
+  chime();   // перевірка базера при старті
 
   drawTime("--:--", C_DIM);
   drawWifi();
@@ -318,7 +415,23 @@ void loop() {
   if (timeIsSet()) {
     tm t;
     getLocalTime(&t, 0);
+
+    // Перемикання день/ніч — повністю перемальовуємо екран
+    bool night = isNightHour(t.tm_hour);
+    if (night != nightMode) {
+      applyPalette(night);
+      tft.fillScreen(C_BG);
+      lastMinute = -1;
+      lastDay = -1;
+      drawWifi();
+      drawSyncStatus();
+      drawWeather();
+      Serial.println(night ? "Нічний режим" : "Денний режим");
+    }
+
     if (t.tm_min != lastMinute) {
+      // Щогодинний сигнал (не при старті і не вночі)
+      if (CHIME_ON && t.tm_min == 0 && lastMinute != -1 && !nightMode) chime();
       lastMinute = t.tm_min;
       char hhmm[6];
       snprintf(hhmm, sizeof(hhmm), "%02d:%02d", t.tm_hour, t.tm_min);
