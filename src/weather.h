@@ -14,6 +14,7 @@ struct WeatherData {
   bool  ok = false;
   // Зараз
   float nowTemp;
+  float nowFeels;   // "відчувається як"
   int   nowCode;
   bool  nowIsDay;
   // 4 точки: найближча повна година, далі кожні 2 години

@@ -434,7 +434,6 @@ void drawWeather() {
   tft.loadFont(FontSmall);
   tft.setTextColor(C_MUTED, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString("ЗАРАЗ", PAD + 8, CARDS_Y + 10);
   tft.drawString("ЗАВТРА", PAD + 8, TOMORROW_Y + TOMORROW_H / 2);
   if (!weather.ok) {
     tft.setTextDatum(MC_DATUM);
@@ -442,14 +441,16 @@ void drawWeather() {
     tft.unloadFont();
     return;
   }
-  tft.drawString(weatherText(weather.nowCode), PAD + 8, CARDS_Y + 53);
+  // Картка "Зараз": значок + температура, опис, "відчувається як"
+  tft.drawString(weatherText(weather.nowCode), PAD + 8, CARDS_Y + 41);
+  tft.drawString("Відч. " + fmtTemp(weather.nowFeels), PAD + 8, CARDS_Y + 54);
   tft.unloadFont();
 
-  drawWeatherIcon(weather.nowCode, weather.nowIsDay, PAD + 20, CARDS_Y + 31, 24, C_CARD);
+  drawWeatherIcon(weather.nowCode, weather.nowIsDay, PAD + 20, CARDS_Y + 17, 24, C_CARD);
   tft.loadFont(FontTemp);
   tft.setTextColor(C_INK, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString(fmtTemp(weather.nowTemp), PAD + 36, CARDS_Y + 32);
+  tft.drawString(fmtTemp(weather.nowTemp), PAD + 36, CARDS_Y + 18);
   tft.unloadFont();
 
   // --- Прогноз по годинах: 4 колонки ---

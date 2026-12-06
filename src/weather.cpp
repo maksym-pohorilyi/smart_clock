@@ -20,7 +20,7 @@ bool fetchWeather(float lat, float lon, WeatherData& out) {
   char url[400];
   snprintf(url, sizeof(url),
     "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-    "&current=temperature_2m,weather_code,is_day"
+    "&current=temperature_2m,apparent_temperature,weather_code,is_day"
     "&hourly=temperature_2m,weather_code,precipitation_probability,is_day"
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
     "&timezone=Europe%%2FKyiv&forecast_days=2",
@@ -46,6 +46,7 @@ bool fetchWeather(float lat, float lon, WeatherData& out) {
   }
 
   out.nowTemp  = doc["current"]["temperature_2m"];
+  out.nowFeels = doc["current"]["apparent_temperature"];
   out.nowCode  = doc["current"]["weather_code"];
   out.nowIsDay = doc["current"]["is_day"].as<int>() == 1;
 
