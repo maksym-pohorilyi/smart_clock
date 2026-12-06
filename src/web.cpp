@@ -3,10 +3,14 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>
+#include <Update.h>
 #include <ArduinoJson.h>
 #include "battery.h"
 
 static WebServer server(80);
+static DNSServer dns;
+static bool portalMode = false;
 
 // ---------- Сама сторінка ----------
 // Пошук міста виконує браузер телефона/комп'ютера (у нього є інтернет),
@@ -76,6 +80,25 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="hint">Вночі завжди темна. «Інша випадкова» — нові кольори просто зараз. «Залишити цю» — поточна випадкова стає постійною палітрою «Моя».</div>
 </section>
 
+<section><h2>WiFi</h2>
+<div class="hint" id="wifiname" style="margin-top:0"></div>
+<button id="wifireset" style="margin-top:10px">Змінити WiFi</button>
+<div class="hint">Годинник забуде мережу, перезапуститься і створить свою мережу SmartClock-… для налаштування — як при першому ввімкненні.</div>
+</section>
+
+<section><h2>Оновлення прошивки</h2>
+<label for="otaNew">Задати пароль для оновлень</label>
+<input type="text" id="otaNew" autocomplete="off" spellcheck="false">
+<div class="hint" id="otah"></div>
+<label for="fw">Файл прошивки (.bin)</label>
+<input type="file" id="fw" accept=".bin">
+<label for="otaPass">Пароль (щоб оновити)</label>
+<input type="password" id="otaPass">
+<button id="upd" style="margin-top:10px">Оновити</button>
+<progress id="updp" max="100" value="0" style="width:100%;margin-top:10px;display:none"></progress>
+<div class="hint">Файл після збірки в PlatformIO: <code>.pio/build/esp32-c3-devkitm-1/firmware.bin</code>. Налаштування при оновленні зберігаються.</div>
+</section>
+
 <section><h2>Опади</h2>
 <label for="pop">Показувати ймовірність опадів від, %</label>
 <input type="number" id="pop" min="0" max="100" step="5">
@@ -109,6 +132,8 @@ async function load(){
   $('vol').value=s.chimeVolume;$('volv').textContent=s.chimeVolume;
   $('myopt').hidden=!s.hasMyPalette;$('myopt').disabled=!s.hasMyPalette;
   $('pop').value=s.popMin;$('pal').value=s.dayPalette;
+  $('otaNew').value='';$('otaNew').placeholder=s.hasOtaPass?'збережено (залиш порожнім, щоб не міняти)':'задай пароль';
+  $('otah').textContent=s.hasOtaPass?'Пароль задано — оновлення по WiFi увімкнено.':'Пароль не задано — оновлення по WiFi вимкнено.';
   $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
   $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
   $('tokh').textContent=s.hasToken?'Токен збережено на годиннику. Щоб замінити — встав новий.':'Токен ще не задано — без нього тривоги не працюють.';
@@ -133,6 +158,19 @@ $('tYel').onclick=()=>fetch('/api/alerttest?kind=1',{method:'POST'});
 $('tClear').onclick=()=>fetch('/api/alerttest?kind=0',{method:'POST'});
 $('keep').onclick=async()=>{const r=await fetch('/api/keep',{method:'POST'});msg(r.ok?'Палітру збережено як «Моя» ✓':'Помилка');load();};
 $('reroll').onclick=async()=>{$('pal').value=4;await fetch('/api/reroll',{method:'POST'});msg('Нові випадкові кольори ✓');};
+$('wifireset').onclick=async()=>{if(!confirm('Забути WiFi і перейти в режим налаштування?'))return;
+  await fetch('/api/wifireset',{method:'POST'});msg('Годинник перезапускається в режим налаштування WiFi…');};
+$('upd').onclick=()=>{
+  const f=$('fw').files[0];if(!f){msg('Вибери файл прошивки');return;}
+  const fd=new FormData();fd.append('fw',f);
+  const x=new XMLHttpRequest();
+  x.open('POST','/api/update?pass='+encodeURIComponent($('otaPass').value));
+  $('updp').style.display='block';
+  x.upload.onprogress=e=>{if(e.lengthComputable)$('updp').value=Math.round(e.loaded/e.total*100);};
+  x.onload=()=>msg(x.status===200?'Оновлено ✓ Годинник перезапускається — онови сторінку за пів хвилини':(x.status===401?'Неправильний пароль для оновлень':'Помилка оновлення: '+x.responseText));
+  x.onerror=()=>msg('Звʼязок перервався під час оновлення');
+  x.send(fd);msg('Завантажую…');
+};
 $('test').onclick=()=>fetch('/api/chime?vol='+$('vol').value,{method:'POST'});
 $('save').onclick=async()=>{
   const r7=f=>[0,1,2,3,4,5,6].map(f);
@@ -141,11 +179,13 @@ $('save').onclick=async()=>{
     chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,
     alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked};
   const t=$('tok').value.trim();if(t)body.alertToken=t;
+  const op=$('otaNew').value.trim();if(op)body.otaPass=op;
   const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   msg(r.ok?'Збережено ✓':'Помилка збереження');
   if(r.ok)load();
 };
 async function stat(){try{const s=await (await fetch('/api/status')).json();
+  $('wifiname').textContent='Підключено до мережі «'+s.ssid+'»';
   $('stat').textContent='Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%':'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
 stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
@@ -177,6 +217,7 @@ static void handleGet() {
   d["alertSoundNight"] = settings.alertSoundNight;
   d["ledOn"] = settings.ledOn;
   d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
+  d["hasOtaPass"] = settings.otaPass[0] != 0;   // і пароль теж
   String out;
   serializeJson(d, out);
   server.send(200, "application/json", out);
@@ -216,6 +257,8 @@ static void handlePost() {
   strlcpy(settings.locName, d["locName"] | settings.locName, sizeof(settings.locName));
   settings.alertSoundNight = d["alertSoundNight"] | settings.alertSoundNight;
   settings.ledOn       = d["ledOn"] | settings.ledOn;
+  if (d["otaPass"].is<const char*>())
+    strlcpy(settings.otaPass, d["otaPass"].as<const char*>(), sizeof(settings.otaPass));
   if (d["alertToken"].is<const char*>())
     strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
   settingsSave();
@@ -256,10 +299,197 @@ static void handleStatus() {
   d["batVolts"]   = batteryVolts();
   d["batPercent"] = batteryPercent();
   d["rssi"]       = WiFi.RSSI();
+  d["ssid"]       = WiFi.SSID();
   String out;
   serializeJson(d, out);
   server.send(200, "application/json", out);
 }
+
+static void handleWifiReset() {
+  server.send(200, "application/json", "{\"ok\":true}");
+  delay(300);
+  wifiCredsClear();
+  ESP.restart();
+}
+
+// ---------- Оновлення прошивки файлом зі сторінки ----------
+static bool updAuthorized = false;
+static String updError;
+
+static void handleUpdateUpload() {
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    updError = "";
+    updAuthorized = settings.otaPass[0] && server.arg("pass") == settings.otaPass;
+    if (!updAuthorized) return;
+    Serial.printf("Оновлення: %s\n", up.filename.c_str());
+    otaScreenStart();
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) updError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (!updAuthorized || updError.length()) return;
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) updError = Update.errorString();
+    else if (up.totalSize) otaScreenProgress(min(99, (int)(Update.progress() * 100 / max((size_t)1, (size_t)server.header("Content-Length").toInt()))));
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (!updAuthorized) return;
+    if (!updError.length() && !Update.end(true)) updError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    Update.abort();
+    updError = "перервано";
+  }
+}
+
+static void handleUpdateDone() {
+  if (!updAuthorized) { server.send(401, "text/plain", "wrong password"); return; }
+  if (updError.length()) {
+    otaScreenEnd(false, updError.c_str());
+    server.send(500, "text/plain", updError);
+    return;
+  }
+  server.send(200, "text/plain", "ok");
+  otaScreenEnd(true, "");
+  delay(1000);
+  ESP.restart();
+}
+
+// ================= Режим першого налаштування =================
+
+static const char PORTAL_PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Годинник — підключення до WiFi</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#f4f4f2;color:#1e2227}
+main{max-width:440px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:21px;margin:4px 0 6px}
+p{color:#4a4f57;font-size:15px;margin:0 0 14px}
+section{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px}
+label{display:block;font-size:14px;margin:10px 0 4px;color:#4a4f57}
+input,button{font:inherit;font-size:16px}
+input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:10px;border:1px solid #cfd2d6;border-radius:8px}
+button{padding:10px 14px;border:0;border-radius:8px;background:#e4e6e9;color:#1e2227;cursor:pointer}
+button.main{background:#1e2227;color:#fff;width:100%;padding:12px;margin-top:14px}
+#nets button{display:flex;justify-content:space-between;width:100%;margin-top:6px;background:#f0f1f3;text-align:left}
+#nets small{color:#5e636b}
+.check{display:flex;gap:8px;align-items:center;font-size:14px;margin-top:8px}
+#msg{margin-top:14px;font-size:15px;line-height:1.4}
+</style></head><body><main>
+<h1>Підключення годинника до WiFi</h1>
+<p>Вибери свою домашню мережу і введи пароль. Годинник працює лише з мережами 2,4 ГГц.</p>
+<section>
+<div style="display:flex;justify-content:space-between;align-items:center"><b>Мережі поруч</b><button id="rescan">Оновити</button></div>
+<div id="nets">Шукаю мережі…</div>
+<label for="ssid">Назва мережі</label><input type="text" id="ssid" autocomplete="off">
+<label for="pass">Пароль</label><input type="password" id="pass">
+<label class="check"><input type="checkbox" id="show"> Показати пароль</label>
+<button class="main" id="go">Підключити</button>
+<div id="msg"></div>
+</section>
+</main><script>
+const $=id=>document.getElementById(id);
+$('show').onchange=()=>$('pass').type=$('show').checked?'text':'password';
+async function scan(refresh){
+  $('nets').textContent='Шукаю мережі…';
+  try{
+    const list=await (await fetch('/api/scan'+(refresh?'?refresh=1':''))).json();
+    $('nets').textContent=list.length?'':'Мереж не знайдено';
+    for(const n of list){
+      const b=document.createElement('button');
+      b.innerHTML='<span></span><small></small>';
+      b.firstChild.textContent=n.ssid+(n.open?'':' 🔒');
+      b.lastChild.textContent=n.rssi>-60?'сильний':n.rssi>-72?'середній':'слабкий';
+      b.onclick=()=>{$('ssid').value=n.ssid;$('pass').focus();};
+      $('nets').appendChild(b);
+    }
+  }catch(e){$('nets').textContent='Не вдалося отримати список';}
+}
+$('rescan').onclick=()=>scan(true);
+async function poll(){
+  try{
+    const s=(await (await fetch('/api/wifistatus')).json()).status;
+    if(s==='connecting'){setTimeout(poll,1000);return;}
+    if(s.startsWith('ok:')){const ip=s.slice(3);
+      $('msg').innerHTML='<b>Готово!</b> Годинник підключився і зараз перезапуститься.<br><br>Підключи телефон назад до своєї мережі і відкрий <b>http://'+ip+'</b> — там налаштовуються місто, тривоги та розклад. Ця адреса також буде на екрані годинника.';return;}
+    if(s==='fail'){$('msg').textContent='Не вдалося підключитися. Перевір назву мережі та пароль і спробуй ще раз.';$('go').disabled=false;return;}
+    setTimeout(poll,1000);
+  }catch(e){
+    $('msg').textContent='Звʼязок із годинником перервався — так буває під час підключення. Подивись на екран годинника: якщо там адреса, усе вдалося.';
+  }
+}
+$('go').onclick=async()=>{
+  const ssid=$('ssid').value.trim();if(!ssid){$('msg').textContent='Вибери або введи назву мережі';return;}
+  $('go').disabled=true;$('msg').textContent='Підключаюсь… це може зайняти до 20 секунд.';
+  await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,pass:$('pass').value})});
+  setTimeout(poll,1500);
+};
+scan(false);
+</script></body></html>)HTML";
+
+static String scanJson;
+static String pendingSsid, pendingPass;
+static bool pending = false;
+static String portalStatus = "idle";
+
+static void doScan() {
+  int n = WiFi.scanNetworks();
+  JsonDocument d;
+  JsonArray arr = d.to<JsonArray>();
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    if (ssid.isEmpty()) continue;
+    bool dup = false;   // одна мережа може бути видна кілька разів — лишаємо найсильнішу
+    for (JsonObject o : arr) if (o["ssid"] == ssid) { dup = true; if (WiFi.RSSI(i) > (int)o["rssi"]) o["rssi"] = WiFi.RSSI(i); }
+    if (dup) continue;
+    JsonObject o = arr.add<JsonObject>();
+    o["ssid"] = ssid;
+    o["rssi"] = WiFi.RSSI(i);
+    o["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+  }
+  WiFi.scanDelete();
+  scanJson = "";
+  serializeJson(d, scanJson);
+}
+
+static void redirectToPortal() {
+  server.sendHeader("Location", "http://192.168.4.1/", true);
+  server.send(302, "text/plain", "");
+}
+
+void webBeginPortal() {
+  portalMode = true;
+  doScan();
+  dns.start(53, "*", WiFi.softAPIP());   // будь-яка адреса веде на годинник — так телефон сам відкриває сторінку
+  server.on("/", HTTP_GET, [] { server.send_P(200, "text/html; charset=utf-8", PORTAL_PAGE); });
+  server.on("/api/scan", HTTP_GET, [] {
+    if (server.hasArg("refresh")) doScan();
+    server.send(200, "application/json", scanJson);
+  });
+  server.on("/api/wifi", HTTP_POST, [] {
+    JsonDocument d;
+    if (deserializeJson(d, server.arg("plain"))) { server.send(400, "text/plain", "bad json"); return; }
+    pendingSsid = d["ssid"] | "";
+    pendingPass = d["pass"] | "";
+    pending = pendingSsid.length() > 0;
+    portalStatus = pending ? "connecting" : "fail";
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+  server.on("/api/wifistatus", HTTP_GET, [] {
+    server.send(200, "application/json", "{\"status\":\"" + portalStatus + "\"}");
+  });
+  server.onNotFound(redirectToPortal);   // перевірки "чи є інтернет" від телефонів теж сюди
+  server.begin();
+}
+
+bool webPortalSubmitted(String& ssid, String& pass) {
+  if (!pending) return false;
+  pending = false;
+  ssid = pendingSsid;
+  pass = pendingPass;
+  return true;
+}
+
+void webSetPortalStatus(const String& status) { portalStatus = status; }
+
+// ================= Звичайний режим =================
 
 void webBegin() {
   server.on("/", HTTP_GET, handlePage);
@@ -270,13 +500,21 @@ void webBegin() {
   server.on("/api/reroll", HTTP_POST, handleReroll);
   server.on("/api/keep", HTTP_POST, handleKeep);
   server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/wifireset", HTTP_POST, handleWifiReset);
+  server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  const char* hdrs[] = {"Content-Length"};
+  server.collectHeaders(hdrs, 1);
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
   server.begin();
-  if (MDNS.begin("smartclock")) MDNS.addService("http", "tcp", 80);
+  if (MDNS.begin("smartclock")) {
+    MDNS.addService("http", "tcp", 80);
+    if (settings.otaPass[0]) MDNS.enableArduino(3232, true);   // щоб PlatformIO бачив годинник як ціль оновлення
+  }
   Serial.printf("Налаштування: http://smartclock.local або http://%s\n",
                 WiFi.localIP().toString().c_str());
 }
 
 void webLoop() {
+  if (portalMode) dns.processNextRequest();
   server.handleClient();
 }

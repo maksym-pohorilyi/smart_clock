@@ -1,19 +1,34 @@
 #include "settings.h"
 #include <Preferences.h>
 
-#if __has_include("secrets.h")
-  #include "secrets.h"
-#endif
-// Координати за замовчуванням: з secrets.h, якщо є, інакше Київ
-#ifndef WEATHER_LAT
-  #define WEATHER_LAT 50.4501
-#endif
-#ifndef WEATHER_LON
-  #define WEATHER_LON 30.5234
-#endif
+// Місто за замовчуванням до першого збереження налаштувань — Київ
+#define WEATHER_LAT 50.4501
+#define WEATHER_LON 30.5234
 
 Settings settings;
 static Preferences prefs;
+
+bool wifiCredsLoad(WifiCreds& c) {
+  prefs.begin("wifi", true);
+  String s = prefs.getString("ssid", ""), p = prefs.getString("pass", "");
+  prefs.end();
+  strlcpy(c.ssid, s.c_str(), sizeof(c.ssid));
+  strlcpy(c.pass, p.c_str(), sizeof(c.pass));
+  return c.ssid[0] != 0;
+}
+
+void wifiCredsSave(const char* ssid, const char* pass) {
+  prefs.begin("wifi", false);
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.end();
+}
+
+void wifiCredsClear() {
+  prefs.begin("wifi", false);
+  prefs.clear();
+  prefs.end();
+}
 
 void settingsLoad() {
   prefs.begin("clock", true);   // true = тільки читання
@@ -38,6 +53,8 @@ void settingsLoad() {
   strlcpy(settings.locName, ln.c_str(), sizeof(settings.locName));
   settings.alertSoundNight = prefs.getBool("alNight", true);
   settings.ledOn       = prefs.getBool("ledOn", true);
+  String op = prefs.getString("otaPass", "");
+  strlcpy(settings.otaPass, op.c_str(), sizeof(settings.otaPass));
   prefs.end();
 }
 
@@ -60,5 +77,6 @@ void settingsSave() {
   prefs.putString("locName", settings.locName);
   prefs.putBool("alNight", settings.alertSoundNight);
   prefs.putBool("ledOn", settings.ledOn);
+  prefs.putString("otaPass", settings.otaPass);
   prefs.end();
 }

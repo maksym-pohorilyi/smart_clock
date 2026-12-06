@@ -26,9 +26,16 @@ struct Settings {
   char  locName[64];       // назва для екрана сповіщення
   bool  alertSoundNight;   // звук тривоги навіть уночі
   bool  ledOn;             // блимати світлодіодом під час сповіщень
+  char  otaPass[33];       // пароль для оновлення прошивки по WiFi (порожній — оновлення вимкнено)
 };
 
 extern Settings settings;
+
+// Дані WiFi зберігаються окремо від решти налаштувань
+struct WifiCreds { char ssid[33]; char pass[65]; };
+bool wifiCredsLoad(WifiCreds& c);   // false — мережу ще не налаштовано
+void wifiCredsSave(const char* ssid, const char* pass);
+void wifiCredsClear();
 
 void settingsLoad();   // прочитати з пам'яті (або значення за замовчуванням)
 void settingsSave();   // записати в пам'ять

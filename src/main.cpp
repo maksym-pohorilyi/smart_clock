@@ -17,15 +17,16 @@
 #include "alerts.h"
 #include "battery.h"
 #include "led.h"
+#include <ArduinoOTA.h>
 #include "weather.h"
 #include "settings.h"
 #include "web.h"
 
-#if __has_include("secrets.h")
-  #include "secrets.h"
-#else
-  #error "Немає include/secrets.h: скопіюй include/secrets.example.h у secrets.h і впиши свої дані WiFi"
-#endif
+// WiFi більше не задається в коді: мережа вибирається з телефона при першому ввімкненні
+// і зберігається в пам'яті годинника (див. runSetupPortal нижче)
+
+void fullRedraw();
+void setupArduinoOta();
 
 // Київ: зимовий/літній час перемикається автоматично
 const char* TZ_KYIV = "EET-2EEST,M3.5.0/3,M10.5.0/4";
@@ -528,24 +529,129 @@ void drawWeather() {
 
 // ---------- WiFi ----------
 
-void connectWifi() {
+// Підключення до збереженої мережі. true — успішно
+bool connectWifi(const WifiCreds& c) {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  Serial.printf("WiFi: підключаюсь до \"%s\"...\n", WIFI_SSID);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("WiFi: підключаюсь до \"%s\"...\n", c.ssid);
+  WiFi.begin(c.ssid, c.pass);
   // Відома проблема C3 super mini: на повній потужності передавача
   // плата часто не може підключитися. 8.5 dBm — перевірене робоче значення.
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
 
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) {
-    delay(500);
-  }
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) delay(250);
   if (WiFi.status() == WL_CONNECTED) {
     Serial.printf("WiFi OK, IP %s, сигнал %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
-  } else {
-    Serial.println("WiFi не підключився за 20 с — пробуватиму далі у фоні");
+    return true;
+  }
+  Serial.println("WiFi не підключився за 20 с");
+  return false;
+}
+
+// ---------- Перше налаштування WiFi ----------
+
+void drawSetupScreen(const String& apName, const String& note, uint16_t noteColor) {
+  tft.fillScreen(C_BG);
+  tft.loadFont(FontBig);
+  tft.setTextColor(C_TIME, C_BG);
+  tft.setTextDatum(TL_DATUM);
+  tft.drawString("Налаштування WiFi", PAD + 4, 14);
+  tft.unloadFont();
+
+  tft.loadFont(FontUI);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("1. Підключіть телефон до WiFi", PAD + 4, 58);
+  tft.setTextColor(C_INK, C_BG);
+  tft.drawString(apName, PAD + 22, 80);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("2. Сторінка відкриється сама,", PAD + 4, 108);
+  tft.drawString("або відкрийте адресу", PAD + 22, 128);
+  tft.setTextColor(C_INK, C_BG);
+  tft.drawString("192.168.4.1", PAD + 22 + tft.textWidth("або відкрийте адресу "), 128);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("3. Виберіть свою мережу", PAD + 4, 156);
+  tft.drawString("і введіть пароль", PAD + 22, 176);
+  tft.unloadFont();
+
+  if (note.length()) {
+    tft.loadFont(FontSmall);
+    tft.setTextColor(noteColor, C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString(note, 160, 218);
+    tft.unloadFont();
+  }
+}
+
+void drawSetupDone(const String& ip) {
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.loadFont(FontBig);
+  tft.setTextColor(C_OK, C_BG);
+  tft.drawString("Підключено!", 160, 60);
+  tft.unloadFont();
+  tft.loadFont(FontUI);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("Налаштування годинника:", 160, 110);
+  tft.setTextColor(C_INK, C_BG);
+  tft.drawString("http://" + ip, 160, 136);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("Перезапуск…", 160, 190);
+  tft.unloadFont();
+}
+
+// Годинник створює свою мережу і чекає, поки з телефона виберуть домашню.
+// Звідси повертаються лише перезапуском.
+void runSetupPortal(bool hadCreds) {
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char apName[24];
+  snprintf(apName, sizeof(apName), "SmartClock-%02X%02X", mac[4], mac[5]);
+
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(apName);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  Serial.printf("Режим налаштування: мережа %s, адреса 192.168.4.1\n", apName);
+
+  webBeginPortal();
+  drawSetupScreen(apName, hadCreds ? "Мережа недоступна. Повторю спробу за 5 хв" : "", C_MUTED);
+
+  uint32_t idleSince = millis();
+  for (;;) {
+    webLoop();
+    soundLoop();
+    ledLoop();
+
+    // Мережу вже колись налаштовували (напр., вимикали світло і роутер ще не піднявся) —
+    // якщо 5 хв ніхто нічого не робить, перезапускаємось і пробуємо знову
+    if (hadCreds && millis() - idleSince > 5UL * 60 * 1000) ESP.restart();
+
+    String ssid, pass;
+    if (webPortalSubmitted(ssid, pass)) {
+      idleSince = millis();
+      drawSetupScreen(apName, "Підключаюсь до «" + ssid + "»…", C_INK);
+      WiFi.begin(ssid.c_str(), pass.c_str());
+      WiFi.setTxPower(WIFI_POWER_8_5dBm);
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { webLoop(); delay(10); }
+
+      if (WiFi.status() == WL_CONNECTED) {
+        wifiCredsSave(ssid.c_str(), pass.c_str());
+        String ip = WiFi.localIP().toString();
+        Serial.printf("Підключено, IP %s. Перезапуск\n", ip.c_str());
+        webSetPortalStatus("ok:" + ip);
+        drawSetupDone(ip);
+        uint32_t t1 = millis();
+        while (millis() - t1 < 8000) { webLoop(); delay(10); }   // даємо сторінці показати адресу
+        ESP.restart();
+      }
+      WiFi.disconnect(false);   // лише клієнтське підключення; своя мережа годинника лишається
+      webSetPortalStatus("fail");
+      drawSetupScreen(apName, "Не вдалося підключитись. Перевірте пароль", C_BAD);
+    }
+    delay(5);
   }
 }
 
@@ -554,7 +660,7 @@ void connectWifi() {
 void setup() {
   Serial.begin(115200);
   delay(800);
-  Serial.println("\n=== Годинник: крок 6, сторінка налаштувань ===");
+  Serial.println("\n=== Годинник ===");
   settingsLoad();
 
   tft.init();
@@ -578,9 +684,13 @@ void setup() {
   drawSyncStatus();
   drawWeather();
 
-  connectWifi();
+  WifiCreds creds;
+  bool hasCreds = wifiCredsLoad(creds);
+  if (!hasCreds || !connectWifi(creds)) runSetupPortal(hasCreds);   // звідти — лише перезапуск
+
   drawWifi();
   webBegin();
+  setupArduinoOta();
   if (WiFi.status() == WL_CONNECTED) showIpUntil = millis() + 60000;
   drawSyncStatus();
   configTzTime(TZ_KYIV, NTP_1, NTP_2);   // далі ESP32 сам періодично пересинхронізовує
@@ -645,7 +755,7 @@ void drawAlertOverlay(AlertLevel lvl) {
   tft.drawString("Повернення до годинника через 10 с", 160, 240 - 15);
   tft.unloadFont();
 
-  overlayUntil = millis() + 6000;
+  overlayUntil = millis() + 10000;
 }
 
 // Звук до сповіщення. Вночі — лише якщо дозволено "Звук тривоги навіть уночі"
@@ -666,6 +776,75 @@ void testAlert(int kind) {   // 2 — тривога, 1 — загроза, 0 �
   AlertLevel lvl = kind == 2 ? ALERT_RED : kind == 1 ? ALERT_YELLOW : ALERT_NONE;
   drawAlertOverlay(lvl);
   alertSoundFor(lvl);
+}
+
+
+// ---------- Оновлення прошивки (екран) ----------
+
+void otaScreenStart() {
+  ledOff();
+  ledcWrite(BUZZ_CH, 0);
+  tft.fillScreen(C_BG);
+  tft.loadFont(FontBig);
+  tft.setTextColor(C_TIME, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString("Оновлення прошивки", 160, 80);
+  tft.unloadFont();
+  tft.drawRoundRect(40, 120, 240, 20, 6, C_MUTED);
+  tft.loadFont(FontSmall);
+  tft.setTextColor(C_MUTED, C_BG);
+  tft.drawString("Не вимикайте живлення", 160, 170);
+  tft.unloadFont();
+}
+
+void otaScreenProgress(int percent) {
+  static int shown = -1;
+  if (percent == shown) return;
+  shown = percent;
+  int w = 236 * constrain(percent, 0, 100) / 100;
+  tft.fillRoundRect(42, 122, max(4, w), 16, 5, C_TIME);
+}
+
+void otaScreenEnd(bool ok, const char* error) {
+  tft.fillRect(0, 155, 320, 40, C_BG);
+  tft.loadFont(FontUI);
+  tft.setTextDatum(MC_DATUM);
+  if (ok) {
+    otaScreenProgress(100);
+    tft.setTextColor(C_OK, C_BG);
+    tft.drawString("Готово, перезапуск…", 160, 172);
+  } else {
+    tft.setTextColor(C_BAD, C_BG);
+    tft.drawString(String("Помилка: ") + error, 160, 172);
+  }
+  tft.unloadFont();
+  if (!ok) { delay(4000); fullRedraw(); }
+}
+
+// Оновлення з PlatformIO (espota). Працює лише якщо на сторінці задано пароль
+bool otaStarted = false;
+
+void setupArduinoOta() {
+  if (otaStarted) { ArduinoOTA.setPassword(settings.otaPass); return; }   // пароль могли змінити на сторінці
+  if (!settings.otaPass[0]) {
+    Serial.println("OTA вимкнено: пароль для оновлень не задано");
+    return;
+  }
+  otaStarted = true;
+  ArduinoOTA.setHostname("smartclock");
+  ArduinoOTA.setPassword(settings.otaPass);
+  ArduinoOTA.setMdnsEnabled(false);   // mDNS уже запущений у webBegin()
+  ArduinoOTA.onStart([] { Serial.println("OTA: старт"); otaScreenStart(); });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) { otaScreenProgress(done * 100 / max(1u, total)); });
+  ArduinoOTA.onEnd([] { otaScreenEnd(true, ""); });
+  ArduinoOTA.onError([](ota_error_t e) {
+    const char* msg = e == OTA_AUTH_ERROR ? "пароль" : e == OTA_BEGIN_ERROR ? "старт"
+                    : e == OTA_CONNECT_ERROR ? "з'єднання" : e == OTA_RECEIVE_ERROR ? "передача" : "запис";
+    Serial.printf("OTA помилка: %s\n", msg);
+    otaScreenEnd(false, msg);
+  });
+  ArduinoOTA.begin();
+  Serial.println("OTA увімкнено: smartclock, порт 3232");
 }
 
 // ---------- Основний цикл ----------
@@ -715,6 +894,7 @@ void pollAlerts() {
 
 void loop() {
   webLoop();
+  if (otaStarted) ArduinoOTA.handle();
   soundLoop();
 
   static int lastWeatherHour = -1;
@@ -773,6 +953,7 @@ void loop() {
     }
     if (needRedraw) {   // змінились налаштування: палітра, поріг опадів, тривоги...
       needRedraw = false;
+      setupArduinoOta();   // увімкнути або оновити пароль OTA без перезапуску
       if (isNightNow(t) == nightMode) {   // інакше все перемалює перемикач день/ніч
         applyPalette(nightMode);
         fullRedraw();
