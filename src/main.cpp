@@ -15,6 +15,7 @@
 #include "fonts/FontNum.h"     // Rubik Bold 14 — температури прогнозу
 #include "fonts/FontBig.h"     // Rubik Bold 26 — повноекранне сповіщення
 #include "alerts.h"
+#include "battery.h"
 #include "weather.h"
 #include "settings.h"
 #include "web.h"
@@ -215,6 +216,30 @@ void drawWifi() {
     tft.drawLine(x0 + 22, STATUS_Y - 3, x0 + 28, STATUS_Y + 3, C_BAD);
     tft.drawLine(x0 + 28, STATUS_Y - 3, x0 + 22, STATUS_Y + 3, C_BAD);
   }
+}
+
+// Значок батареї поруч із WiFi. Перемальовується лише коли змінився стан
+bool batForce = true;
+
+void drawBattery() {
+  static int shownLit = -1;
+  static bool shownPresent = false, shownLow = false;
+  bool present = batteryPresent();
+  int pct = batteryPercent();
+  int lit = present ? (pct + 24) / 25 : 0;   // 0..4 сегменти
+  bool low = present && pct <= 20;
+  if (!batForce && present == shownPresent && lit == shownLit && low == shownLow) return;
+  batForce = false;
+  shownPresent = present; shownLit = lit; shownLow = low;
+
+  const int x = PAD + 34, y = STATUS_Y - 5;     // 22x11 + "носик"
+  tft.fillRect(x, y - 1, 28, 13, C_BG);
+  if (!present) return;                         // без батареї (живлення від USB) — значок не показуємо
+  uint16_t frame = low ? C_BAD : C_INK;
+  tft.drawRoundRect(x, y, 22, 11, 2, frame);
+  tft.fillRect(x + 22, y + 3, 2, 5, frame);
+  for (int i = 0; i < 4; i++)
+    if (i < lit) tft.fillRect(x + 2 + i * 5, y + 2, 4, 7, low ? C_BAD : C_INK);
 }
 
 bool timeIsSet() {
@@ -519,10 +544,12 @@ void setup() {
 
   ledcSetup(BUZZ_CH, 2000, 10);
   ledcAttachPin(PIN_BUZZER, BUZZ_CH);
+  batteryBegin();
   ledcWrite(BUZZ_CH, 0);
 
   drawTime("--:--", C_DIM);
   drawWifi();
+  drawBattery();
   drawSyncStatus();
   drawWeather();
 
@@ -619,9 +646,11 @@ int lastMinute = -1, lastDay = -1;
 void fullRedraw() {
   tft.fillScreen(C_BG);
   statusForce = true;
+  batForce = true;
   lastMinute = -1;
   lastDay = -1;
   drawWifi();
+  drawBattery();
   drawSyncStatus();
   drawWeather();
 }
@@ -665,6 +694,7 @@ void loop() {
   static uint32_t lastStatus = 0;
 
   pollAlerts();
+  batteryUpdate();
 
   // Поки показується сповіщення — головний екран не малюємо
   if (overlayUntil) {
@@ -737,6 +767,7 @@ void loop() {
   if (millis() - lastStatus > 5000) {
     lastStatus = millis();
     drawWifi();
+    drawBattery();
     drawSyncStatus();
   }
 

@@ -4,6 +4,7 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <ArduinoJson.h>
+#include "battery.h"
 
 static WebServer server(80);
 
@@ -40,6 +41,7 @@ td select{padding:8px 4px}
 td input[type=checkbox]{width:22px;height:22px}
 </style></head><body><main>
 <h1>Годинник — налаштування</h1>
+<div class="hint" id="stat" style="margin:-8px 0 14px"></div>
 
 <section><h2>Місто для погоди</h2>
 <div class="row"><input type="text" id="q" placeholder="Назва міста"><button id="find" style="flex:0">Знайти</button></div>
@@ -142,6 +144,9 @@ $('save').onclick=async()=>{
   msg(r.ok?'Збережено ✓':'Помилка збереження');
   if(r.ok)load();
 };
+async function stat(){try{const s=await (await fetch('/api/status')).json();
+  $('stat').textContent='Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%':'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
+stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
 
@@ -242,6 +247,17 @@ static void handleReroll() {
   onSettingsChanged(false);
 }
 
+static void handleStatus() {
+  JsonDocument d;
+  d["batPresent"] = batteryPresent();
+  d["batVolts"]   = batteryVolts();
+  d["batPercent"] = batteryPercent();
+  d["rssi"]       = WiFi.RSSI();
+  String out;
+  serializeJson(d, out);
+  server.send(200, "application/json", out);
+}
+
 void webBegin() {
   server.on("/", HTTP_GET, handlePage);
   server.on("/api/settings", HTTP_GET, handleGet);
@@ -250,6 +266,7 @@ void webBegin() {
   server.on("/api/alerttest", HTTP_POST, handleAlertTest);
   server.on("/api/reroll", HTTP_POST, handleReroll);
   server.on("/api/keep", HTTP_POST, handleKeep);
+  server.on("/api/status", HTTP_GET, handleStatus);
   server.onNotFound([] { server.send(404, "text/plain", "not found"); });
   server.begin();
   if (MDNS.begin("smartclock")) MDNS.addService("http", "tcp", 80);
