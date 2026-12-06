@@ -65,6 +65,7 @@ td input[type=checkbox]{width:22px;height:22px}
 <input type="text" id="tok" autocomplete="off" spellcheck="false">
 <div class="hint" id="tokh"></div>
 <label class="check" style="margin-top:12px"><input type="checkbox" id="alNight"> Звук тривоги навіть уночі</label>
+<label class="check" style="margin-top:8px"><input type="checkbox" id="ledOn"> Блимати світлодіодом під час сповіщень</label>
 <div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
 </section>
 
@@ -108,7 +109,7 @@ async function load(){
   $('vol').value=s.chimeVolume;$('volv').textContent=s.chimeVolume;
   $('myopt').hidden=!s.hasMyPalette;$('myopt').disabled=!s.hasMyPalette;
   $('pop').value=s.popMin;$('pal').value=s.dayPalette;
-  $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;
+  $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
   $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
   $('tokh').textContent=s.hasToken?'Токен збережено на годиннику. Щоб замінити — встав новий.':'Токен ще не задано — без нього тривоги не працюють.';
 }
@@ -138,7 +139,7 @@ $('save').onclick=async()=>{
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
     chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,
-    alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked};
+    alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked};
   const t=$('tok').value.trim();if(t)body.alertToken=t;
   const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   msg(r.ok?'Збережено ✓':'Помилка збереження');
@@ -174,6 +175,7 @@ static void handleGet() {
   d["locUid"] = settings.locUid;
   d["locName"] = settings.locName;
   d["alertSoundNight"] = settings.alertSoundNight;
+  d["ledOn"] = settings.ledOn;
   d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
   String out;
   serializeJson(d, out);
@@ -213,6 +215,7 @@ static void handlePost() {
   settings.locUid      = max(1, (int)(d["locUid"] | settings.locUid));
   strlcpy(settings.locName, d["locName"] | settings.locName, sizeof(settings.locName));
   settings.alertSoundNight = d["alertSoundNight"] | settings.alertSoundNight;
+  settings.ledOn       = d["ledOn"] | settings.ledOn;
   if (d["alertToken"].is<const char*>())
     strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
   settingsSave();

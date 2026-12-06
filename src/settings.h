@@ -25,6 +25,7 @@ struct Settings {
   int   locUid;            // UID локації з повного списку alerts.in.ua
   char  locName[64];       // назва для екрана сповіщення
   bool  alertSoundNight;   // звук тривоги навіть уночі
+  bool  ledOn;             // блимати світлодіодом під час сповіщень
 };
 
 extern Settings settings;

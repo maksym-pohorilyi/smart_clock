@@ -37,6 +37,7 @@ void settingsLoad() {
   String ln = prefs.getString("locName", "м. Черкаси");
   strlcpy(settings.locName, ln.c_str(), sizeof(settings.locName));
   settings.alertSoundNight = prefs.getBool("alNight", true);
+  settings.ledOn       = prefs.getBool("ledOn", true);
   prefs.end();
 }
 
@@ -58,5 +59,6 @@ void settingsSave() {
   prefs.putInt("locUid", settings.locUid);
   prefs.putString("locName", settings.locName);
   prefs.putBool("alNight", settings.alertSoundNight);
+  prefs.putBool("ledOn", settings.ledOn);
   prefs.end();
 }

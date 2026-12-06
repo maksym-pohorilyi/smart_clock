@@ -16,6 +16,7 @@
 #include "fonts/FontBig.h"     // Rubik Bold 26 — повноекранне сповіщення
 #include "alerts.h"
 #include "battery.h"
+#include "led.h"
 #include "weather.h"
 #include "settings.h"
 #include "web.h"
@@ -167,28 +168,51 @@ bool chimeToday(const tm& t) {
 // Гучність 1..10 -> шпаруватість ШІМ (з 1023). Пасивний базер гучнішає нелінійно.
 const int VOLUME_DUTY[10] = {4, 8, 15, 25, 40, 60, 85, 115, 150, 200};
 
-void tone2(int freq, int ms, int volume) {
-  ledcWriteTone(BUZZ_CH, freq);
-  ledcWrite(BUZZ_CH, VOLUME_DUTY[constrain(volume, 1, 10) - 1]);
-  delay(ms);
-  ledcWrite(BUZZ_CH, 0);
+// Звук грає "у фоні": мелодія — це черга нот, яку soundLoop() програє по черзі,
+// не зупиняючи решту годинника (екран, світлодіод, веб-сторінку)
+struct Note { uint16_t freq; uint16_t ms; uint8_t vol; };   // freq = 0 — пауза
+Note soundQueue[24];
+int soundLen = 0, soundPos = 0;
+uint32_t noteEnd = 0;
+
+void playNotes(const Note* notes, int n) {
+  soundLen = min(n, 24);
+  memcpy(soundQueue, notes, soundLen * sizeof(Note));
+  soundPos = 0;
+  noteEnd = 0;   // перша нота стартує одразу
+}
+
+void soundLoop() {
+  if (soundPos > soundLen || millis() < noteEnd) return;
+  if (soundPos == soundLen) {          // мелодія закінчилась
+    ledcWrite(BUZZ_CH, 0);
+    soundPos++;
+    return;
+  }
+  const Note& n = soundQueue[soundPos++];
+  if (n.freq) {
+    ledcWriteTone(BUZZ_CH, n.freq);
+    ledcWrite(BUZZ_CH, VOLUME_DUTY[constrain(n.vol, 1, 10) - 1]);
+  } else {
+    ledcWrite(BUZZ_CH, 0);
+  }
+  noteEnd = millis() + n.ms;
 }
 
 void playChime(int volume) {
-  tone2(1568, 70, volume);    // G6
-  delay(30);
-  tone2(2093, 110, volume);   // C7
+  uint8_t v = volume;
+  const Note m[] = {{1568, 70, v}, {0, 30, 0}, {2093, 110, v}};   // G6, C7
+  playNotes(m, 3);
 }
 
 void chime() { playChime(settings.chimeVolume); }
 
 // Сирена тривоги: ~3 секунди, на 3 кроки гучніше за щогодинний сигнал
-void alertSound() {
-  int vol = min(10, settings.chimeVolume + 3);
-  for (int i = 0; i < 5; i++) {
-    tone2(880, 280, vol);
-    tone2(660, 280, vol);
-  }
+void alertSound() {   // сирена ~3 с
+  uint8_t v = min(10, settings.chimeVolume + 3);
+  Note m[10];
+  for (int i = 0; i < 5; i++) { m[2 * i] = {880, 280, v}; m[2 * i + 1] = {660, 280, v}; }
+  playNotes(m, 10);
 }
 
 WeatherData weather;
@@ -545,6 +569,7 @@ void setup() {
   ledcSetup(BUZZ_CH, 2000, 10);
   ledcAttachPin(PIN_BUZZER, BUZZ_CH);
   batteryBegin();
+  ledBegin();
   ledcWrite(BUZZ_CH, 0);
 
   drawTime("--:--", C_DIM);
@@ -575,6 +600,8 @@ uint32_t overlayUntil = 0;
 
 // lvl: ALERT_RED — тривога, ALERT_YELLOW — загроза, ALERT_NONE — відбій
 void drawAlertOverlay(AlertLevel lvl) {
+  ledAlert(lvl, nightMode);   // світлодіод вмикаємо одразу, ще до малювання екрана
+  ledLoop();
   uint16_t bg, band, fg;
   const char* title;
   if (lvl == ALERT_RED) {
@@ -618,7 +645,7 @@ void drawAlertOverlay(AlertLevel lvl) {
   tft.drawString("Повернення до годинника через 10 с", 160, 240 - 15);
   tft.unloadFont();
 
-  overlayUntil = millis() + 10000;
+  overlayUntil = millis() + 6000;
 }
 
 // Звук до сповіщення. Вночі — лише якщо дозволено "Звук тривоги навіть уночі"
@@ -627,8 +654,9 @@ void alertSoundFor(AlertLevel lvl) {
   if (lvl == ALERT_RED) {
     alertSound();
   } else if (lvl == ALERT_YELLOW) {
-    int vol = min(10, settings.chimeVolume + 2);
-    for (int i = 0; i < 3; i++) { tone2(1200, 150, vol); delay(120); }
+    uint8_t v = min(10, settings.chimeVolume + 2);
+    const Note m[] = {{1200, 150, v}, {0, 120, 0}, {1200, 150, v}, {0, 120, 0}, {1200, 150, v}};
+    playNotes(m, 5);
   } else {
     playChime(settings.chimeVolume);
   }
@@ -687,6 +715,7 @@ void pollAlerts() {
 
 void loop() {
   webLoop();
+  soundLoop();
 
   static int lastWeatherHour = -1;
   static uint32_t lastWeatherTry = 0;
@@ -695,10 +724,11 @@ void loop() {
 
   pollAlerts();
   batteryUpdate();
+  ledLoop();
 
   // Поки показується сповіщення — головний екран не малюємо
   if (overlayUntil) {
-    if (millis() < overlayUntil) { delay(50); return; }
+    if (millis() < overlayUntil) { delay(5); return; }
     overlayUntil = 0;
     fullRedraw();
   }
@@ -771,5 +801,5 @@ void loop() {
     drawSyncStatus();
   }
 
-  delay(200);
+  delay(10);   // коротка пауза: звук і світлодіод мають оновлюватись часто
 }
