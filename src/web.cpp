@@ -8,6 +8,7 @@
 #include <ArduinoJson.h>
 #include "battery.h"
 
+extern bool nightMode;   // з main.cpp
 static WebServer server(80);
 static DNSServer dns;
 static bool portalMode = false;
@@ -99,7 +100,9 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="hint">Файл після збірки в PlatformIO: <code>.pio/build/esp32-c3-devkitm-1/firmware.bin</code>. Налаштування при оновленні зберігаються.</div>
 </section>
 
-<section><h2>Опади</h2>
+<section><h2>Прогноз</h2>
+<label for="fcs">Крок прогнозу по годинах</label>
+<select id="fcs"><option value="1">1 година</option><option value="2">2 години</option><option value="3">3 години</option></select>
 <label for="pop">Показувати ймовірність опадів від, %</label>
 <input type="number" id="pop" min="0" max="100" step="5">
 </section>
@@ -131,7 +134,7 @@ async function load(){
   for(let i=0;i<7;i++){$('u'+i).value=s.nightUntil[i];$('f'+i).value=s.nightFrom[i];$('c'+i).checked=s.chimeDays[i];}
   $('vol').value=s.chimeVolume;$('volv').textContent=s.chimeVolume;
   $('myopt').hidden=!s.hasMyPalette;$('myopt').disabled=!s.hasMyPalette;
-  $('pop').value=s.popMin;$('pal').value=s.dayPalette;
+  $('pop').value=s.popMin;$('pal').value=s.dayPalette;$('fcs').value=s.forecastStep;
   $('otaNew').value='';$('otaNew').placeholder=s.hasOtaPass?'збережено (залиш порожнім, щоб не міняти)':'задай пароль';
   $('otah').textContent=s.hasOtaPass?'Пароль задано — оновлення по WiFi увімкнено.':'Пароль не задано — оновлення по WiFi вимкнено.';
   $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
@@ -176,7 +179,7 @@ $('save').onclick=async()=>{
   const r7=f=>[0,1,2,3,4,5,6].map(f);
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
-    chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,
+    chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,forecastStep:+$('fcs').value,
     alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked};
   const t=$('tok').value.trim();if(t)body.alertToken=t;
   const op=$('otaNew').value.trim();if(op)body.otaPass=op;
@@ -186,7 +189,7 @@ $('save').onclick=async()=>{
 };
 async function stat(){try{const s=await (await fetch('/api/status')).json();
   $('wifiname').textContent='Підключено до мережі «'+s.ssid+'»';
-  $('stat').textContent='Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%':'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
+  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%':'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
 stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
@@ -210,6 +213,7 @@ static void handleGet() {
   d["chimeVolume"] = settings.chimeVolume;
   d["popMin"] = settings.popMin;
   d["dayPalette"] = settings.dayPalette;
+  d["forecastStep"] = settings.forecastStep;
   d["hasMyPalette"] = settings.hasMyPalette;
   d["alertsOn"] = settings.alertsOn;
   d["locUid"] = settings.locUid;
@@ -251,6 +255,9 @@ static void handlePost() {
   settings.chimeVolume = constrain(d["chimeVolume"] | settings.chimeVolume, 1, 10);
   settings.popMin      = constrain(d["popMin"] | settings.popMin, 0, 100);
   settings.dayPalette  = constrain(d["dayPalette"] | settings.dayPalette, 0, 5);
+  int newStep = constrain(d["forecastStep"] | settings.forecastStep, 1, 3);
+  if (newStep != settings.forecastStep) locationChanged = true;   // треба заново взяти прогноз
+  settings.forecastStep = newStep;
   if (settings.dayPalette == 5 && !settings.hasMyPalette) settings.dayPalette = 2;
   settings.alertsOn    = d["alertsOn"] | settings.alertsOn;
   settings.locUid      = max(1, (int)(d["locUid"] | settings.locUid));
@@ -300,6 +307,7 @@ static void handleStatus() {
   d["batPercent"] = batteryPercent();
   d["rssi"]       = WiFi.RSSI();
   d["ssid"]       = WiFi.SSID();
+  d["night"]      = nightMode;
   String out;
   serializeJson(d, out);
   server.send(200, "application/json", out);

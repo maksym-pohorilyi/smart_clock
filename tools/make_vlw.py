@@ -56,8 +56,11 @@ def build(weight, size, chars, name):
     for gl in glyphs:
         out += gl["data"]
 
+    # Висота великої літери (або цифри) над базовою лінією — для точного центрування по вертикалі
+    cap = metric("Н", "dy") or metric("0", "dy") or ascent
     lines = [f"// Rubik {weight}, {size}px, {len(glyphs)} glyphs — згенеровано make_vlw.py",
              "#pragma once", "#include <pgmspace.h>",
+             f"#define {name}_CAP {cap}   // висота великої літери/цифри, px",
              f"const uint8_t {name}[] PROGMEM = {{"]
     for i in range(0, len(out), 24):
         lines.append("  " + ",".join(f"0x{b:02X}" for b in out[i:i + 24]) + ",")
@@ -74,11 +77,12 @@ if __name__ == "__main__":
     outdir = sys.argv[2] if len(sys.argv) > 2 else "include/fonts"
     import os; os.makedirs(outdir, exist_ok=True)
     jobs = [
-        ("700", 60, "0123456789:-", "FontClock"),   # великий час
-        ("500", 16, TEXT, "FontUI"),                 # дата, підписи
-        ("500", 12, TEXT, "FontSmall"),              # статус-бар, дрібні підписи
-        ("700", 24, "0123456789+−°", "FontTemp"),    # температура "Зараз"
-        ("700", 14, "0123456789+−°…% ", "FontNum"),  # температури в прогнозі
+        ("700", 66, "0123456789:-", "FontClock"),   # великий час
+        ("500", 17, TEXT, "FontUI"),                 # дата, підписи
+        ("500", 13, TEXT, "FontSmall"),              # статус-бар, підписи
+        ("500", 13, "0123456789:%", "FontTiny"),     # години й відсотки в прогнозі
+        ("700", 26, "0123456789+−°", "FontTemp"),    # температура "Зараз"
+        ("700", 17, "0123456789+−°…% ", "FontNum"),  # температури в прогнозі
         ("700", 26, TEXT, "FontBig"),                # повноекранне сповіщення про тривогу
     ]
     for weight, size, chars, name in jobs:

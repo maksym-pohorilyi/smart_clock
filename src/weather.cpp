@@ -2,6 +2,7 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include "settings.h"
 
 const char* weatherText(int code) {
   if (code == 0)  return "Ясно";
@@ -66,8 +67,9 @@ bool fetchWeather(float lat, float lon, WeatherData& out) {
     return false;
   }
 
-  for (int k = 0; k < 4; k++) {
-    int i = first + k * 2;
+  int step = constrain(settings.forecastStep, 1, 3);
+  for (int k = 0; k < 3; k++) {
+    int i = first + k * step;
     WeatherHour& h = out.hours[k];
     const char* ts = times[i] | "";
     snprintf(h.label, sizeof(h.label), "%.5s", strlen(ts) >= 16 ? ts + 11 : "--:--");

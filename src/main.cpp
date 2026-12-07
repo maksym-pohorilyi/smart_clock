@@ -12,7 +12,8 @@
 #include "fonts/FontUI.h"      // Rubik Medium 16 — дата, підписи
 #include "fonts/FontSmall.h"   // Rubik Medium 12 — статус-бар, підписи
 #include "fonts/FontTemp.h"    // Rubik Bold 24 — температура "Зараз"
-#include "fonts/FontNum.h"     // Rubik Bold 14 — температури прогнозу
+#include "fonts/FontNum.h"
+#include "fonts/FontTiny.h"    // Rubik Medium 12 — години й відсотки в прогнозі     // Rubik Bold 14 — температури прогнозу
 #include "fonts/FontBig.h"     // Rubik Bold 26 — повноекранне сповіщення
 #include "alerts.h"
 #include "battery.h"
@@ -47,16 +48,34 @@ const int BUZZ_CH    = 0;         // канал ШІМ для базера
 // ---------- Розкладка (320x240) ----------
 const int PAD = 10;
 const int STATUS_Y = 12;                       // центр статус-бару
-const int CARDS_Y = 140, CARDS_H = 64;         // "Зараз" + прогноз по годинах
-const int NOW_W = 92;
-const int TOMORROW_Y = 210, TOMORROW_H = 24;   // рядок "Завтра"
-const int TIME_W = 300, TIME_H = 64, TIME_Y = 34;
-const int DATE_Y = 112;
+const int CARDS_Y = 137, CARDS_H = 66;         // "Зараз" + прогноз по годинах
+const int NOW_W = 96;
+const int TOMORROW_Y = 209, TOMORROW_H = 25;   // рядок "Завтра"
+const int TIME_W = 300, TIME_H = 72, TIME_Y = 30;
+const int DATE_Y = 116;
 
 TFT_eSPI tft;
 TFT_eSprite timeSpr(&tft);   // час малюємо в спрайт — без мерехтіння
 
-uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_SUN, C_BAD, C_RAIN, C_OK, C_YELLOW, C_CLOUD;
+// ---------- Точне вертикальне центрування тексту ----------
+// Бібліотека центрує рядок разом із місцем під "хвостики" (р, у) і надрядкові знаки (Ї, Й),
+// тож слова без них сідають вище середини. Тут центруємо за висотою великої літери/цифри.
+int curCap = 0;
+void useFont(const uint8_t* font, int cap) { tft.loadFont(font); curCap = cap; }
+
+int16_t ds(const String& text, int x, int y) {
+  uint8_t d = tft.getTextDatum();
+  if (curCap && (d == ML_DATUM || d == MC_DATUM || d == MR_DATUM)) {
+    tft.setTextDatum(d == ML_DATUM ? L_BASELINE : d == MC_DATUM ? C_BASELINE : R_BASELINE);
+    int16_t w = tft.drawString(text, x, y + curCap / 2);
+    tft.setTextDatum(d);
+    return w;
+  }
+  return tft.drawString(text, x, y);
+}
+
+uint16_t C_BG, C_CARD, C_INK, C_MUTED, C_DIM, C_TIME, C_SUN, C_BAD, C_RAIN, C_OK, C_YELLOW, C_CLOUD, C_SNOW;
+uint16_t C_T[6];   // кольори температури: сильний мороз, мороз, (текст), прохолодно-тепло, тепло, спека
 bool nightMode = false;
 
 // День: "Темна графіт" (остаточну денну палітру оберемо пізніше)
@@ -131,6 +150,18 @@ void applyPalette(bool night) {
   C_BG = hex(p.bg); C_CARD = hex(p.card); C_INK = hex(p.ink); C_MUTED = hex(p.muted);
   C_DIM = hex(p.dim); C_TIME = hex(p.time); C_SUN = hex(p.sun); C_RAIN = hex(p.rain);
   C_CLOUD = hex(p.cloud);
+
+  // Світла палітра чи темна — від цього залежать відтінки температури й снігу
+  uint32_t b = p.bg;
+  bool light = ((b >> 16) * 3 + ((b >> 8) & 0xFF) * 6 + (b & 0xFF)) / 10 > 128;
+  float k = night ? 0.6f : 1.0f;   // уночі все тьмяніше
+  auto dimmed = [&](uint32_t c) {
+    return tft.color565(((c >> 16) & 0xFF) * k, ((c >> 8) & 0xFF) * k, (c & 0xFF) * k);
+  };
+  const uint32_t TL[6] = {0x1D4ED8, 0x2F7BD8, 0, 0x2E8B57, 0xD97706, 0xDC2626};   // для світлих
+  const uint32_t TD[6] = {0x7AA7FF, 0x9CC8FF, 0, 0x7ED69A, 0xFFB547, 0xFF6B6B};   // для темних
+  for (int i = 0; i < 6; i++) C_T[i] = i == 2 ? C_INK : dimmed(light ? TL[i] : TD[i]);
+  C_SNOW = dimmed(light ? 0x4A90D9 : 0xA9D4FF);
   if (!night) {
     C_BAD    = tft.color565(229, 56, 59);
     C_OK     = tft.color565(46, 158, 91);
@@ -288,15 +319,15 @@ void showStatus(const String& text, uint16_t textCol, bool withDot, uint16_t dot
   statusShown = text;
   statusDotShown = dot;
   const int right = 320 - PAD;
-  tft.fillRect(110, STATUS_Y - 8, right - 110, 17, C_BG);
+  tft.fillRect(72, STATUS_Y - 9, right - 72, 19, C_BG);
   tft.setTextDatum(MR_DATUM);
   tft.setTextColor(textCol, C_BG);
-  tft.drawString(text, right, STATUS_Y);
+  ds(text, right, STATUS_Y);
   if (withDot) tft.fillSmoothCircle(right - tft.textWidth(text) - 9, STATUS_Y, 4, dot, C_BG);
 }
 
 void drawSyncStatus() {
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
 
   if (millis() < showIpUntil && WiFi.status() == WL_CONNECTED) {
     showStatus("Налаштування: " + WiFi.localIP().toString(), C_MUTED, false, 0);
@@ -328,19 +359,19 @@ void drawSyncStatus() {
 void drawTime(const char* text, uint16_t color) {
   timeSpr.fillSprite(C_BG);
   timeSpr.setTextColor(color, C_BG);
-  timeSpr.setTextDatum(MC_DATUM);
-  timeSpr.drawString(text, TIME_W / 2, TIME_H / 2);
+  timeSpr.setTextDatum(C_BASELINE);   // центр за висотою цифр, а не всього рядка
+  timeSpr.drawString(text, TIME_W / 2, TIME_H / 2 + FontClock_CAP / 2);
   timeSpr.pushSprite((320 - TIME_W) / 2, TIME_Y);
 }
 
 void drawDate(const tm& t) {
   char buf[48];
   snprintf(buf, sizeof(buf), "%s, %d %s", DAYS[t.tm_wday], t.tm_mday, MONTHS[t.tm_mon]);
-  tft.loadFont(FontUI);
+  useFont(FontUI, FontUI_CAP);
   tft.setTextColor(C_MUTED, C_BG);
   tft.setTextDatum(MC_DATUM);
   tft.setTextPadding(280);
-  tft.drawString(buf, 160, DATE_Y);
+  ds(buf, 160, DATE_Y);
   tft.setTextPadding(0);
   tft.unloadFont();
 }
@@ -401,7 +432,7 @@ void drawWeatherIcon(int code, bool isDay, int cx, int cy, int s, uint16_t bg) {
   } else if (code >= 71 && code <= 77 || code == 85 || code == 86) {   // сніг
     iconCloud(cx, cy - s * 15 / 100, s, C_CLOUD, bg);
     for (int i = -1; i <= 1; i++)
-      tft.fillSmoothCircle(cx + i * s * 25 / 100, cy + s * 35 / 100 + (i == 0 ? s / 10 : 0), max(1, s / 14), C_INK, bg);
+      tft.fillSmoothCircle(cx + i * s * 25 / 100, cy + s * 33 / 100 + (i == 0 ? s / 10 : 0), max(2, s / 11), C_SNOW, bg);
   } else if (code >= 95) {   // гроза
     iconCloud(cx, cy - s * 15 / 100, s, C_CLOUD, bg);
     tft.drawWideLine(cx + s * 5 / 100, cy + s * 18 / 100, cx - s * 8 / 100, cy + s * 34 / 100, w, C_SUN, bg);
@@ -412,6 +443,17 @@ void drawWeatherIcon(int code, bool isDay, int cx, int cy, int s, uint16_t bg) {
     for (int i = -1; i <= 1; i++)
       tft.drawWideLine(cx + i * s * 22 / 100 + s / 12, cy + s * 22 / 100, cx + i * s * 22 / 100 - s / 12, cy + s * 44 / 100, w, C_RAIN, bg);
   }
+}
+
+// Колір температури: синій мороз, нейтральний біля нуля, зелений, помаранчевий, червоний
+uint16_t tempColor(float t) {
+  int v = lround(t);
+  if (v <= -10) return C_T[0];
+  if (v < 0)    return C_T[1];
+  if (v < 10)   return C_T[2];
+  if (v < 20)   return C_T[3];
+  if (v < 28)   return C_T[4];
+  return C_T[5];
 }
 
 // "+3°", "0°", "−5°" (справжній мінус)
@@ -431,85 +473,104 @@ void drawWeather() {
   tft.fillRoundRect(PAD, TOMORROW_Y, 320 - 2 * PAD, TOMORROW_H, 8, C_CARD);
 
   // --- Зараз ---
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
   tft.setTextColor(C_MUTED, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString("ЗАВТРА", PAD + 8, TOMORROW_Y + TOMORROW_H / 2);
+  ds("ЗАВТРА", PAD + 8, TOMORROW_Y + TOMORROW_H / 2);
   if (!weather.ok) {
     tft.setTextDatum(MC_DATUM);
-    tft.drawString("Завантаження погоди…", hoursX + hoursW / 2, CARDS_Y + CARDS_H / 2);
+    ds("Завантаження погоди…", hoursX + hoursW / 2, CARDS_Y + CARDS_H / 2);
     tft.unloadFont();
     return;
   }
   // Картка "Зараз": значок + температура, опис, "відчувається як"
-  tft.drawString(weatherText(weather.nowCode), PAD + 8, CARDS_Y + 41);
-  tft.drawString("Відч. " + fmtTemp(weather.nowFeels), PAD + 8, CARDS_Y + 54);
+  ds(weatherText(weather.nowCode), PAD + 8, CARDS_Y + 42);
+  ds("Відч. " + fmtTemp(weather.nowFeels), PAD + 8, CARDS_Y + 56);
   tft.unloadFont();
 
-  drawWeatherIcon(weather.nowCode, weather.nowIsDay, PAD + 20, CARDS_Y + 17, 24, C_CARD);
-  tft.loadFont(FontTemp);
-  tft.setTextColor(C_INK, C_CARD);
+  drawWeatherIcon(weather.nowCode, weather.nowIsDay, PAD + 16, CARDS_Y + 18, 22, C_CARD);
+  useFont(FontTemp, FontTemp_CAP);
+  tft.setTextColor(tempColor(weather.nowTemp), C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString(fmtTemp(weather.nowTemp), PAD + 36, CARDS_Y + 18);
+  ds(fmtTemp(weather.nowTemp), PAD + 30, CARDS_Y + 19);
   tft.unloadFont();
 
-  // --- Прогноз по годинах: 4 колонки ---
-  const int colW = hoursW / 4;
-  tft.loadFont(FontSmall);
-  for (int k = 0; k < 4; k++) {
+  // --- Прогноз по годинах: 2 широкі колонки ---
+  // У кожній: час угорі, значок ліворуч, велика температура праворуч,
+  // під нею ймовірність опадів або "сухо"
+  const int colW = hoursW / 2;
+  tft.drawFastVLine(hoursX + colW, CARDS_Y + 10, CARDS_H - 20, C_BG);   // тонкий розділювач
+  for (int k = 0; k < 2; k++) {
     const WeatherHour& h = weather.hours[k];
-    int cx = hoursX + colW * k + colW / 2;
+    int x0 = hoursX + colW * k;
+
+    useFont(FontTiny, FontTiny_CAP);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_MUTED, C_CARD);
-    tft.drawString(h.label, cx, CARDS_Y + 9);
+    ds(h.label, x0 + colW / 2, CARDS_Y + 10);
+    tft.unloadFont();
+
+    // Група "значок + температура" — по центру колонки
+    useFont(FontTemp, FontTemp_CAP);
+    String t = fmtTemp(h.temp);
+    int tw = tft.textWidth(t);
+    const int iconW = 24, gap = 4;
+    int gx = x0 + (colW - (iconW + gap + tw)) / 2;
+    drawWeatherIcon(h.code, h.isDay, gx + iconW / 2, CARDS_Y + 35, iconW, C_CARD);
+    tft.setTextDatum(ML_DATUM);
+    tft.setTextColor(tempColor(h.temp), C_CARD);
+    ds(t, gx + iconW + gap, CARDS_Y + 34);
+    tft.unloadFont();
+
+    // Під нею, теж по центру колонки: ймовірність опадів або "Сухо"
+    int cx = x0 + colW / 2;
     if (h.pop >= settings.popMin) {
+      useFont(FontTiny, FontTiny_CAP);
       uint16_t col = h.pop >= 50 ? C_RAIN : C_MUTED;
       String txt = String(h.pop) + "%";
-      int w = 8 + 2 + tft.textWidth(txt);          // крапля + відступ + текст
-      int x = cx - w / 2;
-      x += drawDrop(x, CARDS_Y + 56, 11, col, C_CARD) + 2;
+      int x = cx - (8 + 2 + tft.textWidth(txt)) / 2;
+      x += drawDrop(x, CARDS_Y + 55, 10, col, C_CARD) + 2;
       tft.setTextColor(col, C_CARD);
       tft.setTextDatum(ML_DATUM);
-      tft.drawString(txt, x, CARDS_Y + 56);
+      ds(txt, x, CARDS_Y + 55);
+    } else {
+      useFont(FontSmall, FontSmall_CAP);
+      tft.setTextColor(C_MUTED, C_CARD);
+      tft.setTextDatum(MC_DATUM);
+      ds("Сухо", cx, CARDS_Y + 55);
     }
+    tft.unloadFont();
   }
-  tft.unloadFont();
-  for (int k = 0; k < 4; k++) {
-    int cx = hoursX + colW * k + colW / 2;
-    drawWeatherIcon(weather.hours[k].code, weather.hours[k].isDay, cx, CARDS_Y + 26, 21, C_CARD);
-  }
-  tft.loadFont(FontNum);
-  tft.setTextColor(C_INK, C_CARD);
-  tft.setTextDatum(MC_DATUM);
-  for (int k = 0; k < 4; k++) {
-    int cx = hoursX + colW * k + colW / 2;
-    tft.drawString(fmtTemp(weather.hours[k].temp), cx, CARDS_Y + 44);
-  }
-  tft.unloadFont();
 
   // --- Завтра: значок і температури зліва, опис + опади — по центру решти рядка ---
   const int ty = TOMORROW_Y + TOMORROW_H / 2;
-  String range = fmtTemp(weather.tomMin) + " … " + fmtTemp(weather.tomMax);
   String desc  = weatherText(weather.tomCode);
   String pop   = String(weather.tomPop) + "%";
-  bool showPop = weather.tomPop >= settings.popMin;
+  bool showPop = true;   // у рядку "Завтра" відсоток показуємо завжди
 
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
   int x = PAD + 8 + tft.textWidth("ЗАВТРА") + 10;
   tft.unloadFont();
 
   drawWeatherIcon(weather.tomCode, true, x + 8, ty, 16, C_CARD);
   x += 16 + 6;
-  tft.loadFont(FontNum);
-  tft.setTextColor(C_INK, C_CARD);
+  useFont(FontNum, FontNum_CAP);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString(range, x, ty);
-  x += tft.textWidth(range);
+  String tMin = fmtTemp(weather.tomMin), tMax = fmtTemp(weather.tomMax);
+  tft.setTextColor(tempColor(weather.tomMin), C_CARD);
+  ds(tMin, x, ty);
+  x += tft.textWidth(tMin);
+  tft.setTextColor(C_MUTED, C_CARD);
+  ds(" … ", x, ty);
+  x += tft.textWidth(" … ");
+  tft.setTextColor(tempColor(weather.tomMax), C_CARD);
+  ds(tMax, x, ty);
+  x += tft.textWidth(tMax);
   tft.unloadFont();
 
   // Права частина рядка: від температур до краю картки
   int areaL = x + 8, areaR = 320 - PAD - 8;
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
   int descW = tft.textWidth(desc);
   int popW  = showPop ? 8 + 2 + tft.textWidth(pop) : 0;
   int groupW = descW + (showPop ? 6 + popW : 0);
@@ -517,13 +578,13 @@ void drawWeather() {
 
   tft.setTextColor(C_MUTED, C_CARD);
   tft.setTextDatum(ML_DATUM);
-  tft.drawString(desc, x, ty);
+  ds(desc, x, ty);
   x += descW + 6;
   if (showPop) {
-    uint16_t col = weather.tomPop >= 50 ? C_RAIN : C_MUTED;
+    uint16_t col = weather.tomPop >= 50 ? C_RAIN : weather.tomPop >= settings.popMin ? C_MUTED : C_DIM;
     x += drawDrop(x, ty, 11, col, C_CARD) + 2;
     tft.setTextColor(col, C_CARD);
-    tft.drawString(pop, x, ty);
+    ds(pop, x, ty);
   }
   tft.unloadFont();
 }
@@ -555,32 +616,32 @@ bool connectWifi(const WifiCreds& c) {
 
 void drawSetupScreen(const String& apName, const String& note, uint16_t noteColor) {
   tft.fillScreen(C_BG);
-  tft.loadFont(FontBig);
+  useFont(FontBig, FontBig_CAP);
   tft.setTextColor(C_TIME, C_BG);
   tft.setTextDatum(TL_DATUM);
-  tft.drawString("Налаштування WiFi", PAD + 4, 14);
+  ds("Налаштування WiFi", PAD + 4, 14);
   tft.unloadFont();
 
-  tft.loadFont(FontUI);
+  useFont(FontUI, FontUI_CAP);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("1. Підключіть телефон до WiFi", PAD + 4, 58);
+  ds("1. Підключіть телефон до WiFi", PAD + 4, 54);
   tft.setTextColor(C_INK, C_BG);
-  tft.drawString(apName, PAD + 22, 80);
+  ds(apName, PAD + 22, 76);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("2. Сторінка відкриється сама,", PAD + 4, 108);
-  tft.drawString("або відкрийте адресу", PAD + 22, 128);
+  ds("2. Сторінка відкриється сама,", PAD + 4, 104);
+  ds("або відкрийте", PAD + 22, 126);
   tft.setTextColor(C_INK, C_BG);
-  tft.drawString("192.168.4.1", PAD + 22 + tft.textWidth("або відкрийте адресу "), 128);
+  ds("192.168.4.1", PAD + 22 + tft.textWidth("або відкрийте "), 126);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("3. Виберіть свою мережу", PAD + 4, 156);
-  tft.drawString("і введіть пароль", PAD + 22, 176);
+  ds("3. Виберіть свою мережу", PAD + 4, 154);
+  ds("і введіть пароль", PAD + 22, 176);
   tft.unloadFont();
 
   if (note.length()) {
-    tft.loadFont(FontSmall);
+    useFont(FontSmall, FontSmall_CAP);
     tft.setTextColor(noteColor, C_BG);
     tft.setTextDatum(MC_DATUM);
-    tft.drawString(note, 160, 218);
+    ds(note, 160, 218);
     tft.unloadFont();
   }
 }
@@ -588,17 +649,17 @@ void drawSetupScreen(const String& apName, const String& note, uint16_t noteColo
 void drawSetupDone(const String& ip) {
   tft.fillScreen(C_BG);
   tft.setTextDatum(MC_DATUM);
-  tft.loadFont(FontBig);
+  useFont(FontBig, FontBig_CAP);
   tft.setTextColor(C_OK, C_BG);
-  tft.drawString("Підключено!", 160, 60);
+  ds("Підключено!", 160, 60);
   tft.unloadFont();
-  tft.loadFont(FontUI);
+  useFont(FontUI, FontUI_CAP);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("Налаштування годинника:", 160, 110);
+  ds("Налаштування годинника:", 160, 110);
   tft.setTextColor(C_INK, C_BG);
-  tft.drawString("http://" + ip, 160, 136);
+  ds("http://" + ip, 160, 136);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("Перезапуск…", 160, 190);
+  ds("Перезапуск…", 160, 190);
   tft.unloadFont();
 }
 
@@ -734,26 +795,26 @@ void drawAlertOverlay(AlertLevel lvl) {
   tft.fillScreen(bg);
   tft.fillRect(0, 240 - 30, 320, 30, band);
 
-  tft.loadFont(FontBig);
+  useFont(FontBig, FontBig_CAP);
   tft.setTextColor(fg, bg);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString(title, 160, 80);
+  ds(title, 160, 80);
   tft.unloadFont();
 
-  tft.loadFont(FontUI);
+  useFont(FontUI, FontUI_CAP);
   tft.setTextColor(fg, bg);
-  tft.drawString(settings.locName, 160, 118);
+  ds(settings.locName, 160, 118);
   tm t;
   if (getLocalTime(&t, 0)) {
     char buf[24];
     snprintf(buf, sizeof(buf), lvl == ALERT_NONE ? "о %02d:%02d" : "з %02d:%02d", t.tm_hour, t.tm_min);
-    tft.drawString(buf, 160, 146);
+    ds(buf, 160, 146);
   }
   tft.unloadFont();
 
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
   tft.setTextColor(fg, band);
-  tft.drawString("Повернення до годинника через 10 с", 160, 240 - 15);
+  ds("Повернення до годинника через 10 с", 160, 240 - 15);
   tft.unloadFont();
 
   overlayUntil = millis() + 10000;
@@ -786,15 +847,15 @@ void otaScreenStart() {
   ledOff();
   ledcWrite(BUZZ_CH, 0);
   tft.fillScreen(C_BG);
-  tft.loadFont(FontBig);
+  useFont(FontBig, FontBig_CAP);
   tft.setTextColor(C_TIME, C_BG);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString("Оновлення прошивки", 160, 80);
+  ds("Оновлення прошивки", 160, 80);
   tft.unloadFont();
   tft.drawRoundRect(40, 120, 240, 20, 6, C_MUTED);
-  tft.loadFont(FontSmall);
+  useFont(FontSmall, FontSmall_CAP);
   tft.setTextColor(C_MUTED, C_BG);
-  tft.drawString("Не вимикайте живлення", 160, 170);
+  ds("Не вимикайте живлення", 160, 170);
   tft.unloadFont();
 }
 
@@ -808,15 +869,15 @@ void otaScreenProgress(int percent) {
 
 void otaScreenEnd(bool ok, const char* error) {
   tft.fillRect(0, 155, 320, 40, C_BG);
-  tft.loadFont(FontUI);
+  useFont(FontUI, FontUI_CAP);
   tft.setTextDatum(MC_DATUM);
   if (ok) {
     otaScreenProgress(100);
     tft.setTextColor(C_OK, C_BG);
-    tft.drawString("Готово, перезапуск…", 160, 172);
+    ds("Готово, перезапуск…", 160, 172);
   } else {
     tft.setTextColor(C_BAD, C_BG);
-    tft.drawString(String("Помилка: ") + error, 160, 172);
+    ds(String("Помилка: ") + error, 160, 172);
   }
   tft.unloadFont();
   if (!ok) { delay(4000); fullRedraw(); }

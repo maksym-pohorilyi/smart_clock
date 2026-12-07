@@ -17,8 +17,8 @@ struct WeatherData {
   float nowFeels;   // "відчувається як"
   int   nowCode;
   bool  nowIsDay;
-  // 4 точки: найближча повна година, далі кожні 2 години
-  WeatherHour hours[4];
+  // 3 точки: найближча повна година, далі з кроком settings.forecastStep годин
+  WeatherHour hours[3];
   // Завтра
   float tomMin, tomMax;
   int   tomCode;

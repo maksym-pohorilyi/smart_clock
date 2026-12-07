@@ -42,6 +42,7 @@ void settingsLoad() {
   settings.chimeDays   = prefs.getUChar("chDays", 0x7F);   // за замовчуванням усі дні
   settings.chimeVolume = prefs.getInt("vol", 3);
   settings.popMin      = prefs.getInt("popMin", 20);
+  settings.forecastStep = prefs.getInt("fcStep", 3);
   settings.dayPalette  = prefs.getInt("dayPal", 2);
   settings.randOffset  = prefs.getInt("randOff", 0);
   settings.hasMyPalette = prefs.getBytes("myPal", settings.myPalette, sizeof(settings.myPalette)) == sizeof(settings.myPalette);
@@ -68,6 +69,7 @@ void settingsSave() {
   prefs.putUChar("chDays", settings.chimeDays);
   prefs.putInt("vol", settings.chimeVolume);
   prefs.putInt("popMin", settings.popMin);
+  prefs.putInt("fcStep", settings.forecastStep);
   prefs.putInt("dayPal", settings.dayPalette);
   prefs.putInt("randOff", settings.randOffset);
   if (settings.hasMyPalette) prefs.putBytes("myPal", settings.myPalette, sizeof(settings.myPalette));
