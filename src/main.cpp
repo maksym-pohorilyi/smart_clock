@@ -1,7 +1,11 @@
 // ============================================
-//  Напів-розумний годинник — крок 7
-//  Повітряні тривоги (alerts.in.ua) для своєї громади
-//  (погода, час, WiFi, нічний режим, сигнал — з попередніх кроків)
+//  Напів-розумний настільний годинник
+//  ESP32-C3 super mini + ST7789 2" (320x240)
+//
+//  Час (NTP), погода (Open-Meteo), повітряні тривоги (alerts.in.ua),
+//  нічний режим за розкладом, щогодинний сигнал, світлодіод, батарея,
+//  сторінка налаштувань, перше підключення до WiFi з телефона, оновлення по WiFi.
+//  Опис і схема підключення — у README.md
 // ============================================
 #include <Arduino.h>
 #include <WiFi.h>
@@ -280,22 +284,36 @@ bool batForce = true;
 void drawBattery() {
   static int shownLit = -1;
   static bool shownPresent = false, shownLow = false;
+  static ChargeState shownChg = CHG_NONE;
   bool present = batteryPresent();
   int pct = batteryPercent();
-  int lit = present ? (pct + 24) / 25 : 0;   // 0..4 сегменти
-  bool low = present && pct <= 20;
-  if (!batForce && present == shownPresent && lit == shownLit && low == shownLow) return;
+  // 0..4 сегменти. Біля межі (25/50/75 %) напруга "гуляє" на кілька сотих вольта,
+  // тому поділку міняємо, лише коли відсоток відійшов від межі більш ніж на 3 %
+  static int stableLit = -1;
+  int raw = present ? (pct + 24) / 25 : 0;
+  if (stableLit < 0 || !present || pct < (stableLit - 1) * 25 + 1 - 3 || pct > stableLit * 25 + 3)
+    stableLit = raw;
+  int lit = stableLit;
+  ChargeState chg = batteryCharge();
+  if (chg == CHG_CHARGING) {
+    // Заряджається: сегменти по черзі "доливаються" від поточного рівня до повного
+    int base = min(lit, 3);
+    lit = base + (millis() / 600) % (5 - base);
+  }
+  if (chg == CHG_FULL) lit = 4;
+  bool low = present && pct <= 20 && chg == CHG_NONE;
+  if (!batForce && present == shownPresent && lit == shownLit && low == shownLow && chg == shownChg) return;
   batForce = false;
-  shownPresent = present; shownLit = lit; shownLow = low;
+  shownPresent = present; shownLit = lit; shownLow = low; shownChg = chg;
 
-  const int x = PAD + 34, y = STATUS_Y - 5;     // 22x11 + "носик"
+  const int x = PAD + 34, y = STATUS_Y - 5;     // 23x11 + "носик"
   tft.fillRect(x, y - 1, 28, 13, C_BG);
   if (!present) return;                         // без батареї (живлення від USB) — значок не показуємо
-  uint16_t frame = low ? C_BAD : C_INK;
-  tft.drawRoundRect(x, y, 22, 11, 2, frame);
-  tft.fillRect(x + 22, y + 3, 2, 5, frame);
+  uint16_t frame = low ? C_BAD : chg == CHG_FULL ? C_OK : C_INK;   // заряджена — зелена
+  tft.drawRoundRect(x, y, 23, 11, 2, frame);    // 23 px: однаковий проміжок 1 px зліва і справа від сегментів
+  tft.fillRect(x + 23, y + 3, 2, 5, frame);
   for (int i = 0; i < 4; i++)
-    if (i < lit) tft.fillRect(x + 2 + i * 5, y + 2, 4, 7, low ? C_BAD : C_INK);
+    if (i < lit) tft.fillRect(x + 2 + i * 5, y + 2, 4, 7, frame);
 }
 
 bool timeIsSet() {
@@ -307,6 +325,23 @@ uint32_t showIpUntil = 0;   // перші 60 с після підключенн�
 // ---------- Тривоги: стан ----------
 AlertLevel alertLevel = ALERT_UNKNOWN;
 AlertError alertErr = ALERT_OK;
+AlertKind alertKind = KIND_AIR;
+char threatLabel[32] = "";   // тип загрози з alerts.in.ua ("БпЛА", "Балістика"…), порожньо — невідомо
+
+// Підписи залежать від джерела: у ukrainealarm жовтий означає тривогу в іншій частині області
+const char* redText(AlertKind k, bool caps) {
+  switch (k) {
+    case KIND_ARTILLERY: return caps ? "АРТОБСТРІЛ" : "Загроза артобстрілу";
+    case KIND_URBAN:     return caps ? "ВУЛИЧНІ БОЇ" : "Вуличні бої";
+    case KIND_CHEMICAL:  return caps ? "ХІМІЧНА ЗАГРОЗА" : "Хімічна загроза";
+    case KIND_NUCLEAR:   return caps ? "РАДІАЦІЙНА ЗАГРОЗА" : "Радіаційна загроза";
+    default:             return caps ? "ПОВІТРЯНА ТРИВОГА" : "Повітряна тривога";
+  }
+}
+const char* yellowText(bool caps) {
+  if (settings.alertSource == 1) return caps ? "ТРИВОГА В ОБЛАСТІ" : "Тривога в області";
+  return caps ? "ЗАГРОЗА" : "Загроза";
+}
 
 // Перемальовуємо лише коли напис чи колір змінились — інакше він мерехтить
 String statusShown;
@@ -341,15 +376,19 @@ void drawSyncStatus() {
     const char* text = "Тривоги: перевіряю…";
     switch (alertLevel) {
       case ALERT_NONE:    dot = C_OK;     text = "Тривоги немає"; break;
-      case ALERT_YELLOW:  dot = C_YELLOW; text = "Загроза"; break;
-      case ALERT_RED:     dot = C_BAD;    text = "Повітряна тривога"; break;
+      case ALERT_YELLOW:  dot = C_YELLOW; text = yellowText(false); break;
+      case ALERT_RED:     dot = C_BAD;    text = redText(alertKind, false); break;
       default:
         if (alertErr == ALERT_NO_TOKEN)   text = "Тривоги: немає токена";
         if (alertErr == ALERT_BAD_TOKEN)  text = "Тривоги: невірний токен";
         if (alertErr == ALERT_RATE_LIMIT) text = "Тривоги: забагато запитів";
         if (alertErr == ALERT_NET_ERROR)  text = "Тривоги: немає звʼязку";
+        if (alertErr == ALERT_BAD_REGION) text = "Тривоги: громаду не знайдено";
     }
-    showStatus(text, alertLevel == ALERT_UNKNOWN ? C_MUTED : C_INK, true, dot);
+    String full = text;
+    if (threatLabel[0] && (alertLevel == ALERT_RED || alertLevel == ALERT_YELLOW))
+      full = String(alertLevel == ALERT_RED ? "Тривога" : "Загроза") + " · " + threatLabel;   // коротко, щоб влізло
+    showStatus(full, alertLevel == ALERT_UNKNOWN ? C_MUTED : C_INK, true, dot);
   }
   tft.unloadFont();
 }
@@ -591,8 +630,20 @@ void drawWeather() {
 
 // ---------- WiFi ----------
 
+WifiCreds wifiCreds;          // копія для повторних підключень з loop()
+uint8_t wifiLastReason = 0;   // причина останнього відключення (коди esp_wifi: 200+ — немає мережі/маяків тощо)
+
 // Підключення до збереженої мережі. true — успішно
 bool connectWifi(const WifiCreds& c) {
+  wifiCreds = c;
+  static bool evt = false;
+  if (!evt) {
+    evt = true;
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+      wifiLastReason = info.wifi_sta_disconnected.reason;
+      Serial.printf("WiFi: відключено, причина %u\n", wifiLastReason);
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  }
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   Serial.printf("WiFi: підключаюсь до \"%s\"...\n", c.ssid);
@@ -610,6 +661,29 @@ bool connectWifi(const WifiCreds& c) {
   }
   Serial.println("WiFi не підключився за 20 с");
   return false;
+}
+
+// Сторож WiFi. Вбудоване автоперепідключення ESP32 після деяких обривів "застрягає"
+// і більше не пробує — тоді перепідключаємось самі (з тією ж зниженою потужністю),
+// а якщо мережі немає 10 хв — перезапускаємо плату.
+void wifiWatchdog() {
+  static uint32_t lostAt = 0, lastKick = 0;
+  if (WiFi.getMode() != WIFI_STA || !wifiCreds.ssid[0]) return;   // портал налаштування — не втручаємось
+  if (WiFi.status() == WL_CONNECTED) { lostAt = 0; return; }
+  uint32_t now = millis();
+  if (!lostAt) { lostAt = now; lastKick = now; return; }
+  if (now - lostAt > 600000) {
+    Serial.println("WiFi: 10 хв без мережі — перезапуск");
+    delay(100);
+    ESP.restart();
+  }
+  if (now - lastKick > 30000) {
+    lastKick = now;
+    Serial.printf("WiFi: перепідключаюсь (причина обриву %u)\n", wifiLastReason);
+    WiFi.disconnect();
+    WiFi.begin(wifiCreds.ssid, wifiCreds.pass);
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  }
 }
 
 // ---------- Перше налаштування WiFi ----------
@@ -780,12 +854,12 @@ void drawAlertOverlay(AlertLevel lvl) {
     bg = nightMode ? tft.color565(150, 30, 32) : tft.color565(229, 56, 59);
     band = tft.color565(120, 22, 24);
     fg = nightMode ? tft.color565(220, 220, 220) : TFT_WHITE;
-    title = "ПОВІТРЯНА ТРИВОГА";
+    title = redText(alertKind, true);
   } else if (lvl == ALERT_YELLOW) {
     bg = nightMode ? tft.color565(150, 118, 0) : tft.color565(240, 190, 20);
     band = nightMode ? tft.color565(110, 86, 0) : tft.color565(200, 150, 0);
     fg = TFT_BLACK;   // на жовтому білий текст погано читається
-    title = "ЗАГРОЗА";
+    title = yellowText(true);
   } else {
     bg = nightMode ? tft.color565(25, 90, 50) : tft.color565(46, 158, 91);
     band = tft.color565(20, 75, 42);
@@ -810,6 +884,7 @@ void drawAlertOverlay(AlertLevel lvl) {
     snprintf(buf, sizeof(buf), lvl == ALERT_NONE ? "о %02d:%02d" : "з %02d:%02d", t.tm_hour, t.tm_min);
     ds(buf, 160, 146);
   }
+  if (threatLabel[0] && lvl != ALERT_NONE) ds(threatLabel, 160, 176);   // тип загрози: БпЛА, балістика…
   tft.unloadFont();
 
   useFont(FontSmall, FontSmall_CAP);
@@ -927,29 +1002,73 @@ void fullRedraw() {
 void pollAlerts() {
   static uint32_t lastPoll = 0;
   static bool first = true;
+  static int lastSource = -1;
+  static UaRegion uaReg;
   if (!settings.alertsOn) { alertLevel = ALERT_UNKNOWN; return; }
   if (WiFi.status() != WL_CONNECTED) return;
-  // Не частіше ніж раз на 20 с (3 запити на хвилину — в межах лімітів API),
-  // навіть якщо попередній запит був невдалим
-  if (lastPoll != 0 && millis() - lastPoll < 20000) return;
+  bool ua = settings.alertSource == 1;
+  if (settings.alertSource != lastSource) {          // змінили джерело — стан з нуля, без сповіщення
+    lastSource = settings.alertSource;
+    alertLevel = ALERT_UNKNOWN; first = true; lastPoll = 0; threatLabel[0] = 0;
+  }
+  // alerts.in.ua: раз на 20 с (ліміт 8–12 запитів/хв з IP).
+  // ukrainealarm: раз на хвилину (ліміт на ключ, близько 1 запиту/хв).
+  // Інтервал тримаємо і після невдалого запиту
+  uint32_t interval = ua ? 60000 : 20000;
+  if (lastPoll != 0 && millis() - lastPoll < interval) return;
   lastPoll = millis();
 
   AlertError err;
-  AlertLevel lvl = fetchAlert(settings.alertToken, settings.locUid, err);
+  AlertLevel lvl;
+  AlertKind kind = KIND_AIR;
+  if (ua) {
+    if (uaReg.community != settings.locUid && !uaRegionLoadCached(settings.locUid, uaReg)) {
+      // Де громада (район, область) — один раз з /regions; сам стан — наступним запитом через хвилину
+      uaReg = UaRegion();
+      uaRegionFetch(settings.uaToken, settings.locUid, uaReg, err);
+      alertErr = err;
+      if (err != ALERT_OK) { uaReg = UaRegion(); alertLevel = ALERT_UNKNOWN; }
+      if (overlayUntil == 0) drawSyncStatus();
+      return;
+    }
+    lvl = uaFetchAlert(settings.uaToken, uaReg, kind, err);
+  } else {
+    lvl = fetchAlert(settings.alertToken, settings.locUid, err);
+    // Тип загрози — окремим запитом, лише коли тривога є: одразу при зміні рівня і далі раз на хвилину
+    static uint32_t lastThreat = 0;
+    static AlertLevel threatFor = ALERT_UNKNOWN;
+    if (err == ALERT_OK && (lvl == ALERT_RED || lvl == ALERT_YELLOW)) {
+      if (lvl != threatFor || millis() - lastThreat > 60000) {
+        AlertError terr;
+        char lbl[32];
+        if (fetchThreat(settings.alertToken, settings.locUid, settings.raionUid, settings.oblastUid,
+                        lvl, lbl, sizeof(lbl), terr)) {
+          if (strcmp(lbl, threatLabel)) { strlcpy(threatLabel, lbl, sizeof(threatLabel)); statusForce = true; }
+        }
+        lastThreat = millis();
+        threatFor = lvl;
+      }
+    } else if (err == ALERT_OK) {
+      threatLabel[0] = 0; threatFor = ALERT_UNKNOWN;
+    }
+  }
   alertErr = err;
   if (err != ALERT_OK) {
     if (err == ALERT_NO_TOKEN || err == ALERT_BAD_TOKEN) alertLevel = ALERT_UNKNOWN;
     // при збої мережі лишаємо останній відомий стан
   } else {
     AlertLevel prev = alertLevel;
+    AlertKind prevKind = alertKind;
     alertLevel = lvl;
+    alertKind = kind;
     // Повноекранне сповіщення на кожну зміну стану (не при першому отриманні після старту)
-    if (!first && prev != ALERT_UNKNOWN && lvl != prev) {
+    bool changed = lvl != prev || (lvl == ALERT_RED && kind != prevKind);
+    if (!first && prev != ALERT_UNKNOWN && changed) {
       Serial.printf("Тривоги: стан %d -> %d\n", prev, lvl);
       drawAlertOverlay(lvl);
       alertSoundFor(lvl);
     }
-    if (err == ALERT_OK) first = false;
+    first = false;
   }
   if (overlayUntil == 0) drawSyncStatus();
 }
@@ -964,6 +1083,7 @@ void loop() {
   static bool weatherFailed = false;
   static uint32_t lastStatus = 0;
 
+  wifiWatchdog();
   pollAlerts();
   batteryUpdate();
   ledLoop();
@@ -1040,9 +1160,10 @@ void loop() {
   if (millis() - lastStatus > 5000) {
     lastStatus = millis();
     drawWifi();
-    drawBattery();
     drawSyncStatus();
   }
+  static uint32_t lastBat = 0;
+  if (millis() - lastBat > 200) { lastBat = millis(); drawBattery(); }   // часто — заради анімації зарядки; малює лише при змінах
 
   delay(10);   // коротка пауза: звук і світлодіод мають оновлюватись часто
 }

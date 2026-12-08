@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Отримати код
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Кеш PlatformIO (щоб наступні збірки були швидшими)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.platformio
@@ -29,7 +29,7 @@ jobs:
           key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
 
       - name: Встановити Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -43,13 +43,13 @@ jobs:
         run: cp .pio/build/esp32-c3-devkitm-1/firmware.bin smartclock-firmware.bin
 
       - name: Зберегти прошивку (Artifacts)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smartclock-firmware
           path: smartclock-firmware.bin
 
       - name: Створити реліз (лише для тегів v*)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: smartclock-firmware.bin

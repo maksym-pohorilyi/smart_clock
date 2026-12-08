@@ -22,8 +22,12 @@ struct Settings {
   bool  hasMyPalette;
   // Тривоги
   bool  alertsOn;          // відстежувати тривоги
+  int   alertSource;       // 0 — alerts.in.ua, 1 — ukrainealarm.com
   char  alertToken[128];   // токен API alerts.in.ua
-  int   locUid;            // UID локації з повного списку alerts.in.ua
+  char  uaToken[128];      // ключ API ukrainealarm.com
+  int   locUid;            // ID громади (у alerts.in.ua і ukrainealarm номери збігаються, 1473 — м. Черкаси)
+  int   raionUid;          // ID району громади (для підпису типу загрози з alerts.in.ua)
+  int   oblastUid;         // ID області громади
   char  locName[64];       // назва для екрана сповіщення
   bool  alertSoundNight;   // звук тривоги навіть уночі
   bool  ledOn;             // блимати світлодіодом під час сповіщень

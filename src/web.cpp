@@ -63,12 +63,20 @@ td input[type=checkbox]{width:22px;height:22px}
 
 <section><h2>Тривоги</h2>
 <label class="check"><input type="checkbox" id="alOn"> Відстежувати повітряні тривоги</label>
-<div class="row"><div style="flex:0 0 7em"><label for="uid">UID локації</label><input type="number" id="uid" min="1"></div>
+<label for="src">Джерело</label>
+<select id="src"><option value="0">alerts.in.ua</option><option value="1">ukrainealarm.com («Повітряна тривога»)</option></select>
+<div class="row"><div style="flex:0 0 7em"><label for="uid">ID громади</label><input type="number" id="uid" min="1"></div>
 <div><label for="lname">Назва на екрані</label><input type="text" id="lname" maxlength="60"></div></div>
-<div class="hint">UID громади, району чи області — з <a href="https://docs.google.com/spreadsheets/d/1XnTOzcPHd1LZUrarR1Fk43FUyl8Ae6a6M7pcwDRjNdA/edit" target="_blank">повного списку локацій alerts.in.ua</a>. 1473 — м. Черкаси та Черкаська громада.</div>
-<label for="tok">Токен API alerts.in.ua</label>
+<div class="row"><div><label for="raUid">ID району</label><input type="number" id="raUid" min="0"></div>
+<div><label for="obUid">ID області</label><input type="number" id="obUid" min="0"></div></div>
+<div class="hint">Номери громади, її району й області — з <a href="https://docs.google.com/spreadsheets/d/1XnTOzcPHd1LZUrarR1Fk43FUyl8Ae6a6M7pcwDRjNdA/edit" target="_blank">повного списку локацій alerts.in.ua</a> — у ukrainealarm номери ті самі. 1473 — м. Черкаси та Черкаська громада, 152 — Черкаський район, 24 — Черкаська область. Район і область потрібні для підпису типу загрози (БпЛА, балістика…).</div>
+<div id="srcIn"><label for="tok">Токен API alerts.in.ua</label>
 <input type="text" id="tok" autocomplete="off" spellcheck="false">
-<div class="hint" id="tokh"></div>
+<div class="hint" id="tokh"></div></div>
+<div id="srcUa"><label for="uatok">Ключ API ukrainealarm.com</label>
+<input type="text" id="uatok" autocomplete="off" spellcheck="false">
+<div class="hint" id="uatokh"></div>
+<div class="hint">Перевірка раз на хвилину. Жовтий — тривога в іншій частині області.</div></div>
 <label class="check" style="margin-top:12px"><input type="checkbox" id="alNight"> Звук тривоги навіть уночі</label>
 <label class="check" style="margin-top:8px"><input type="checkbox" id="ledOn"> Блимати світлодіодом під час сповіщень</label>
 <div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
@@ -137,10 +145,15 @@ async function load(){
   $('pop').value=s.popMin;$('pal').value=s.dayPalette;$('fcs').value=s.forecastStep;
   $('otaNew').value='';$('otaNew').placeholder=s.hasOtaPass?'збережено (залиш порожнім, щоб не міняти)':'задай пароль';
   $('otah').textContent=s.hasOtaPass?'Пароль задано — оновлення по WiFi увімкнено.':'Пароль не задано — оновлення по WiFi вимкнено.';
-  $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
+  $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('raUid').value=s.raionUid;$('obUid').value=s.oblastUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
+  $('src').value=s.alertSource;srcShow();
+  $('uatok').value='';$('uatok').placeholder=s.hasUaToken?'збережено (залиш порожнім, щоб не міняти)':'встав ключ';
+  $('uatokh').textContent=s.hasUaToken?'Ключ збережено на годиннику. Щоб замінити — встав новий.':'Ключ ще не задано.';
   $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
   $('tokh').textContent=s.hasToken?'Токен збережено на годиннику. Щоб замінити — встав новий.':'Токен ще не задано — без нього тривоги не працюють.';
 }
+function srcShow(){const ua=$('src').value=='1';$('srcIn').hidden=ua;$('srcUa').hidden=!ua;}
+$('src').onchange=srcShow;
 $('find').onclick=async()=>{
   const q=$('q').value.trim();if(!q)return;
   $('results').textContent='Шукаю…';
@@ -180,8 +193,9 @@ $('save').onclick=async()=>{
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
     chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,forecastStep:+$('fcs').value,
-    alertsOn:$('alOn').checked,locUid:+$('uid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked};
+    alertsOn:$('alOn').checked,locUid:+$('uid').value,raionUid:+$('raUid').value,oblastUid:+$('obUid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked,alertSource:+$('src').value};
   const t=$('tok').value.trim();if(t)body.alertToken=t;
+  const ut=$('uatok').value.trim();if(ut)body.uaToken=ut;
   const op=$('otaNew').value.trim();if(op)body.otaPass=op;
   const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   msg(r.ok?'Збережено ✓':'Помилка збереження');
@@ -189,7 +203,7 @@ $('save').onclick=async()=>{
 };
 async function stat(){try{const s=await (await fetch('/api/status')).json();
   $('wifiname').textContent='Підключено до мережі «'+s.ssid+'»';
-  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%':'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
+  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%'+(s.batCharge==1?' · заряджається':s.batCharge==2?' · заряджена':''):'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
 stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
@@ -217,10 +231,14 @@ static void handleGet() {
   d["hasMyPalette"] = settings.hasMyPalette;
   d["alertsOn"] = settings.alertsOn;
   d["locUid"] = settings.locUid;
+  d["raionUid"] = settings.raionUid;
+  d["oblastUid"] = settings.oblastUid;
   d["locName"] = settings.locName;
   d["alertSoundNight"] = settings.alertSoundNight;
   d["ledOn"] = settings.ledOn;
   d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
+  d["alertSource"] = settings.alertSource;
+  d["hasUaToken"] = settings.uaToken[0] != 0;
   d["hasOtaPass"] = settings.otaPass[0] != 0;   // і пароль теж
   String out;
   serializeJson(d, out);
@@ -261,6 +279,8 @@ static void handlePost() {
   if (settings.dayPalette == 5 && !settings.hasMyPalette) settings.dayPalette = 2;
   settings.alertsOn    = d["alertsOn"] | settings.alertsOn;
   settings.locUid      = max(1, (int)(d["locUid"] | settings.locUid));
+  settings.raionUid    = max(0, (int)(d["raionUid"] | settings.raionUid));
+  settings.oblastUid   = max(0, (int)(d["oblastUid"] | settings.oblastUid));
   strlcpy(settings.locName, d["locName"] | settings.locName, sizeof(settings.locName));
   settings.alertSoundNight = d["alertSoundNight"] | settings.alertSoundNight;
   settings.ledOn       = d["ledOn"] | settings.ledOn;
@@ -268,6 +288,9 @@ static void handlePost() {
     strlcpy(settings.otaPass, d["otaPass"].as<const char*>(), sizeof(settings.otaPass));
   if (d["alertToken"].is<const char*>())
     strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
+  settings.alertSource = constrain(d["alertSource"] | settings.alertSource, 0, 1);
+  if (d["uaToken"].is<const char*>())
+    strlcpy(settings.uaToken, d["uaToken"].as<const char*>(), sizeof(settings.uaToken));
   settingsSave();
   Serial.println("Налаштування збережено");
 
@@ -305,6 +328,7 @@ static void handleStatus() {
   d["batPresent"] = batteryPresent();
   d["batVolts"]   = batteryVolts();
   d["batPercent"] = batteryPercent();
+  d["batCharge"]  = (int)batteryCharge();   // 0 — ні, 1 — заряджається, 2 — заряджена
   d["rssi"]       = WiFi.RSSI();
   d["ssid"]       = WiFi.SSID();
   d["night"]      = nightMode;

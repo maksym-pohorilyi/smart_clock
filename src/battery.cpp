@@ -4,10 +4,59 @@ const int   PIN_BAT     = 0;      // ADC1, GPIO0
 const float DIVIDER     = 2.0f;   // 100k/100k ділить навпіл
 // Похибку резисторів і АЦП можна підправити тут: виміряй мультиметром напругу
 // на батареї, порівняй з тим, що показує сторінка налаштувань, і зміни коефіцієнт
-const float CALIBRATION = 1.00f;
+const float CALIBRATION = 1.01f;
+
+// Визначення зарядки.
+//  PIN_USB = -1 — без пайки, за поведінкою напруги (з затримкою ~10–20 с, див. guessUsb()).
+//  PIN_USB = 5  — точно: другий дільник від 5 В USB зарядної плати (схема в README).
+const int   PIN_USB     = -1;
+const float FULL_VOLTS  = 4.17f;  // від цієї напруги на зарядці показуємо "заряджена"
+const float FULL_RESET  = 4.12f;  // нижче — знову "заряджається" (запас, щоб значок не блимав)
+
 
 static float vSmooth = 0;
 static uint32_t lastRead = 0;
+static bool usbOn = false, full = false;
+
+// ---- Варіант без пайки ----
+// Підключили зарядку — напруга за кілька секунд стрибає вгору; відключили — падає.
+// Щоб не ловити шум (WiFi смикає напругу, особливо на розрядженій батареї), порівнюємо
+// не окремі виміри, а середні: останні 10 с проти 10 с хвилину тому.
+// На повній батареї зарядник тримає рівно ~4,2 В, а сама батарея під навантаженням годинника
+// так високо не стоїть — тому <4,16 В при "зарядженій" означає, що кабель витягли.
+const float JUMP_ON     = 0.06f;   // В: настільки середнє має вирости, щоб вважати "кабель підключили"
+const float JUMP_OFF    = 0.04f;   // В: настільки впасти — "кабель витягли"
+const float ON_CHARGER  = 4.19f;   // так високо напруга буває лише під зарядником
+const float OFF_CHARGER = 4.16f;
+const int   HIST        = 30;      // 30 вимірів раз на 2 с = 60 с
+static float hist[HIST];
+static int   histN = 0, histI = 0;
+static float riseRef = 0;          // напруга, від якої міряємо ріст під час зарядки
+static uint32_t riseAt = 0;
+
+static float avgAgo(int from, int count) {   // середнє count вимірів, починаючи з from тому
+  float sum = 0;
+  for (int k = 0; k < count; k++) sum += hist[(histI - 1 - from - k + HIST * 2) % HIST];
+  return sum / count;
+}
+
+static bool guessUsb(bool was) {
+  hist[histI] = vSmooth; histI = (histI + 1) % HIST;
+  if (histN < HIST) { histN++; return was || vSmooth >= ON_CHARGER; }
+  float d = avgAgo(0, 5) - avgAgo(HIST - 5, 5);    // останні 10 с проти 10 с хвилину тому
+  bool on = was;
+  if (vSmooth >= ON_CHARGER)  on = true;
+  else if (d >= JUMP_ON)      on = true;
+  else if (d <= -JUMP_OFF)    on = false;
+  else if (was && full)       on = vSmooth >= OFF_CHARGER;   // зарядник тримає 4,2 В — нижче значить кабель витягли
+  if (on && !was) { riseRef = vSmooth; riseAt = millis(); }
+  if (on && !full) {
+    // під час зарядки напруга повільно, але росте; 3 хв без росту на 0,01 В — кабелю вже немає
+    if (vSmooth > riseRef + 0.01f) { riseRef = vSmooth; riseAt = millis(); }
+    if (millis() - riseAt > 180000) on = false;
+  }
+  return on;
+}
 
 static float readOnce() {
   uint32_t sum = 0;
@@ -19,6 +68,7 @@ void batteryBegin() {
   analogReadResolution(12);
   vSmooth = readOnce();
   lastRead = millis();
+  if (PIN_USB >= 0) pinMode(PIN_USB, INPUT);
 }
 
 void batteryUpdate() {
@@ -28,6 +78,16 @@ void batteryUpdate() {
   // Згладжування: напруга під навантаженням (WiFi) "стрибає"
   if (fabsf(v - vSmooth) > 0.5f) vSmooth = v;          // підключили/відключили батарею — без затримки
   else vSmooth = vSmooth * 0.8f + v * 0.2f;
+
+  usbOn = PIN_USB >= 0 ? digitalRead(PIN_USB) == HIGH : guessUsb(usbOn);
+  if (!usbOn)                        full = false;
+  else if (vSmooth >= FULL_VOLTS)    full = true;
+  else if (vSmooth < FULL_RESET)     full = false;
+}
+
+ChargeState batteryCharge() {
+  if (!usbOn || !batteryPresent()) return CHG_NONE;
+  return full ? CHG_FULL : CHG_CHARGING;
 }
 
 bool  batteryPresent() { return vSmooth > 2.5f; }

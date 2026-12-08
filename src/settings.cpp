@@ -49,7 +49,12 @@ void settingsLoad() {
   settings.alertsOn    = prefs.getBool("alOn", true);
   String tok = prefs.getString("alTok", "");
   strlcpy(settings.alertToken, tok.c_str(), sizeof(settings.alertToken));
+  settings.alertSource = prefs.getInt("alSrc", 0);
+  String uat = prefs.getString("uaTok", "");
+  strlcpy(settings.uaToken, uat.c_str(), sizeof(settings.uaToken));
   settings.locUid      = prefs.getInt("locUid", 1473);   // м. Черкаси та Черкаська громада
+  settings.raionUid    = prefs.getInt("raUid", 152);     // Черкаський район
+  settings.oblastUid   = prefs.getInt("obUid", 24);      // Черкаська область
   String ln = prefs.getString("locName", "м. Черкаси");
   strlcpy(settings.locName, ln.c_str(), sizeof(settings.locName));
   settings.alertSoundNight = prefs.getBool("alNight", true);
@@ -75,7 +80,11 @@ void settingsSave() {
   if (settings.hasMyPalette) prefs.putBytes("myPal", settings.myPalette, sizeof(settings.myPalette));
   prefs.putBool("alOn", settings.alertsOn);
   prefs.putString("alTok", settings.alertToken);
+  prefs.putInt("alSrc", settings.alertSource);
+  prefs.putString("uaTok", settings.uaToken);
   prefs.putInt("locUid", settings.locUid);
+  prefs.putInt("raUid", settings.raionUid);
+  prefs.putInt("obUid", settings.oblastUid);
   prefs.putString("locName", settings.locName);
   prefs.putBool("alNight", settings.alertSoundNight);
   prefs.putBool("ledOn", settings.ledOn);
