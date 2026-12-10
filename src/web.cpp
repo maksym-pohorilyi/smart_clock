@@ -1,4 +1,5 @@
 #include "web.h"
+#include "telegram.h"
 #include "settings.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -82,6 +83,17 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
 </section>
 
+<section><h2>Світло в Telegram</h2>
+<label class="check"><input type="checkbox" id="tgOn"> Писати, коли світло зникає і зʼявляється</label>
+<label for="tgtok">Токен бота</label>
+<input type="text" id="tgtok" autocomplete="off" spellcheck="false">
+<div class="hint" id="tgtokh"></div>
+<label for="tgchat">Chat ID</label>
+<input type="text" id="tgchat" autocomplete="off" spellcheck="false" placeholder="напр. 123456789 або кілька через кому: 123456789, 987654321">
+<div class="hint">Бота створює <a href="https://t.me/BotFather" target="_blank">@BotFather</a>. Chat ID свого чату покаже, наприклад, <a href="https://t.me/userinfobot" target="_blank">@userinfobot</a>; для групи — додай туди бота. Кілька отримувачів (до 4) — через кому; кожен має спершу написати боту будь-що, інакше бот не зможе йому писати. Світло годинник бачить через дільник на GPIO5 (<span id="tgsense"></span>).</div>
+<div class="row" style="margin-top:12px"><button id="tgTest">Надіслати тест</button><span class="hint" id="tgres"></span></div>
+</section>
+
 <section><h2>Вигляд</h2>
 <label for="pal">Денна палітра</label>
 <div class="row"><select id="pal"><option value="0">Пісок (світла)</option><option value="1">Мʼята (світла)</option><option value="2">Нічне море (темна)</option><option value="3">Ліс (темна)</option><option value="4">Випадкова — щодня нова</option><option value="5" id="myopt">Моя (збережена)</option></select></div>
@@ -147,6 +159,10 @@ async function load(){
   $('otah').textContent=s.hasOtaPass?'Пароль задано — оновлення по WiFi увімкнено.':'Пароль не задано — оновлення по WiFi вимкнено.';
   $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('raUid').value=s.raionUid;$('obUid').value=s.oblastUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
   $('src').value=s.alertSource;srcShow();
+  $('tgOn').checked=s.tgOn;$('tgchat').value=s.tgChat;
+  $('tgtok').value='';$('tgtok').placeholder=s.hasTgToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
+  $('tgtokh').textContent=s.hasTgToken?'Токен збережено на годиннику.':'Токен ще не задано.';
+  $('tgsense').textContent=s.usbSense?'під\u2019єднано':'не під\u2019єднано — сповіщення не працюватимуть';
   $('uatok').value='';$('uatok').placeholder=s.hasUaToken?'збережено (залиш порожнім, щоб не міняти)':'встав ключ';
   $('uatokh').textContent=s.hasUaToken?'Ключ збережено на годиннику. Щоб замінити — встав новий.':'Ключ ще не задано.';
   $('tok').value='';$('tok').placeholder=s.hasToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
@@ -169,6 +185,7 @@ $('find').onclick=async()=>{
     }
   }catch(e){$('results').textContent='Пошук недоступний (немає інтернету?)';}
 };
+$('tgTest').onclick=async()=>{$('tgres').textContent='…';const r=await fetch('/api/tgtest',{method:'POST'});$('tgres').textContent=r.ok?'надіслано':'не вийшло — збережи токен і Chat ID та перевір їх';};
 $('tRaid').onclick=()=>fetch('/api/alerttest?kind=2',{method:'POST'});
 $('tYel').onclick=()=>fetch('/api/alerttest?kind=1',{method:'POST'});
 $('tClear').onclick=()=>fetch('/api/alerttest?kind=0',{method:'POST'});
@@ -193,7 +210,8 @@ $('save').onclick=async()=>{
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
     chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,forecastStep:+$('fcs').value,
-    alertsOn:$('alOn').checked,locUid:+$('uid').value,raionUid:+$('raUid').value,oblastUid:+$('obUid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked,alertSource:+$('src').value};
+    alertsOn:$('alOn').checked,locUid:+$('uid').value,raionUid:+$('raUid').value,oblastUid:+$('obUid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked,alertSource:+$('src').value,tgOn:$('tgOn').checked,tgChat:$('tgchat').value.trim()};
+  const tt=$('tgtok').value.trim();if(tt)body.tgToken=tt;
   const t=$('tok').value.trim();if(t)body.alertToken=t;
   const ut=$('uatok').value.trim();if(ut)body.uaToken=ut;
   const op=$('otaNew').value.trim();if(op)body.otaPass=op;
@@ -203,7 +221,7 @@ $('save').onclick=async()=>{
 };
 async function stat(){try{const s=await (await fetch('/api/status')).json();
   $('wifiname').textContent='Підключено до мережі «'+s.ssid+'»';
-  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%'+(s.batCharge==1?' · заряджається':s.batCharge==2?' · заряджена':''):'не підключена')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
+  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%'+(s.batCharge==1?' · заряджається':s.batCharge==2?' · заряджена':''):'не підключена')+(s.usbSense?' · Світло: '+s.power:'')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
 stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
@@ -239,6 +257,10 @@ static void handleGet() {
   d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
   d["alertSource"] = settings.alertSource;
   d["hasUaToken"] = settings.uaToken[0] != 0;
+  d["tgOn"] = settings.tgOn;
+  d["tgChat"] = settings.tgChat;
+  d["hasTgToken"] = settings.tgToken[0] != 0;   // сам токен назад не віддаємо
+  d["usbSense"] = usbSenseWired();
   d["hasOtaPass"] = settings.otaPass[0] != 0;   // і пароль теж
   String out;
   serializeJson(d, out);
@@ -289,6 +311,9 @@ static void handlePost() {
   if (d["alertToken"].is<const char*>())
     strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
   settings.alertSource = constrain(d["alertSource"] | settings.alertSource, 0, 1);
+  settings.tgOn = d["tgOn"] | settings.tgOn;
+  if (d["tgChat"].is<const char*>()) strlcpy(settings.tgChat, d["tgChat"].as<const char*>(), sizeof(settings.tgChat));
+  if (d["tgToken"].is<const char*>()) strlcpy(settings.tgToken, d["tgToken"].as<const char*>(), sizeof(settings.tgToken));
   if (d["uaToken"].is<const char*>())
     strlcpy(settings.uaToken, d["uaToken"].as<const char*>(), sizeof(settings.uaToken));
   settingsSave();
@@ -329,6 +354,8 @@ static void handleStatus() {
   d["batVolts"]   = batteryVolts();
   d["batPercent"] = batteryPercent();
   d["batCharge"]  = (int)batteryCharge();   // 0 — ні, 1 — заряджається, 2 — заряджена
+  d["usbSense"]   = usbSenseWired();
+  d["power"]      = powerStateText();
   d["rssi"]       = WiFi.RSSI();
   d["ssid"]       = WiFi.SSID();
   d["night"]      = nightMode;
@@ -529,6 +556,11 @@ void webBegin() {
   server.on("/api/settings", HTTP_POST, handlePost);
   server.on("/api/chime", HTTP_POST, handleChime);
   server.on("/api/alerttest", HTTP_POST, handleAlertTest);
+  server.on("/api/tgtest", HTTP_POST, [] {
+    bool ok = settings.tgChat[0] &&
+              tgSendAll(settings.tgToken, settings.tgChat, "✅ Годинник на звʼязку. Світло зараз: " + String(powerStateText())) == 0;
+    server.send(ok ? 200 : 500, "text/plain", ok ? "ok" : "fail");
+  });
   server.on("/api/reroll", HTTP_POST, handleReroll);
   server.on("/api/keep", HTTP_POST, handleKeep);
   server.on("/api/status", HTTP_GET, handleStatus);

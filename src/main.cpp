@@ -26,6 +26,7 @@
 #include "weather.h"
 #include "settings.h"
 #include "web.h"
+#include "telegram.h"
 
 // WiFi більше не задається в коді: мережа вибирається з телефона при першому ввімкненні
 // і зберігається в пам'яті годинника (див. runSetupPortal нижче)
@@ -1086,6 +1087,7 @@ void loop() {
   wifiWatchdog();
   pollAlerts();
   batteryUpdate();
+  powerMonitorLoop();
   ledLoop();
 
   // Поки показується сповіщення — головний екран не малюємо

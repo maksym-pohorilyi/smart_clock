@@ -85,6 +85,9 @@ void batteryUpdate() {
   else if (vSmooth < FULL_RESET)     full = false;
 }
 
+bool usbSenseWired() { return PIN_USB >= 0; }
+bool externalPower() { return PIN_USB >= 0 ? digitalRead(PIN_USB) == HIGH : usbOn; }
+
 ChargeState batteryCharge() {
   if (!usbOn || !batteryPresent()) return CHG_NONE;
   return full ? CHG_FULL : CHG_CHARGING;

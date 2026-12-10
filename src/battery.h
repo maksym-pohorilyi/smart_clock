@@ -17,3 +17,6 @@ int   batteryPercent();      // 0..100, орієнтовно — за типов
 //                                     └── GPIO5
 enum ChargeState { CHG_NONE, CHG_CHARGING, CHG_FULL };
 ChargeState batteryCharge();
+
+bool usbSenseWired();        // true — дільник на GPIO5 є (PIN_USB >= 0), живлення від мережі видно точно
+bool externalPower();        // є 5 В від USB-зарядки (тобто є світло)
