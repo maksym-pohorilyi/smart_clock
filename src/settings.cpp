@@ -59,6 +59,7 @@ void settingsLoad() {
   strlcpy(settings.locName, ln.c_str(), sizeof(settings.locName));
   settings.alertSoundNight = prefs.getBool("alNight", true);
   settings.ledOn       = prefs.getBool("ledOn", true);
+  strlcpy(settings.outQueue, prefs.getString("outQ", "").c_str(), sizeof(settings.outQueue));
   settings.tgOn = prefs.getBool("tgOn", false);
   strlcpy(settings.tgToken, prefs.getString("tgTok", "").c_str(), sizeof(settings.tgToken));
   strlcpy(settings.tgChat, prefs.getString("tgChat", "").c_str(), sizeof(settings.tgChat));
@@ -92,6 +93,7 @@ void settingsSave() {
   prefs.putBool("alNight", settings.alertSoundNight);
   prefs.putBool("ledOn", settings.ledOn);
   prefs.putString("otaPass", settings.otaPass);
+  prefs.putString("outQ", settings.outQueue);
   prefs.putBool("tgOn", settings.tgOn);
   prefs.putString("tgTok", settings.tgToken);
   prefs.putString("tgChat", settings.tgChat);

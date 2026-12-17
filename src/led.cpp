@@ -3,7 +3,7 @@
 #include <Adafruit_NeoPixel.h>
 
 const int LED_PIN   = 20;
-const int LED_COUNT = 12;   // кільце на макетці; для одного діода в корпусі постав 1
+const int LED_COUNT = 1;   // кільце на макетці; для одного діода в корпусі постав 1
 
 // Яскравість з 255. Обмежена навмисно: 12 діодів на повну білу — до ~0,7 А
 const uint8_t BRIGHT_DAY   = 90;

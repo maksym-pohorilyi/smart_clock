@@ -1,5 +1,6 @@
 #include "web.h"
 #include "telegram.h"
+#include "outage.h"
 #include "settings.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -83,6 +84,12 @@ td input[type=checkbox]{width:22px;height:22px}
 <div class="row" style="margin-top:12px"><button id="tRaid">Тест: тривога</button><button id="tYel">Тест: загроза</button><button id="tClear">Тест: відбій</button></div>
 </section>
 
+<section><h2>Графік відключень</h2>
+<label for="outq">Підчерга</label>
+<input type="text" id="outq" maxlength="5" placeholder="3.1" style="max-width:6em">
+<div class="hint">Своя черга — на <a href="https://cherkasyoblenergo.com/off" target="_blank">cherkasyoblenergo.com/off</a> за адресою. Порожньо — не показувати. У рядку статусу: зелена лампочка й час — світло є, вимкнуть о…; червона — світла немає, увімкнуть о… Графік оновлюється раз на 10 хв.</div>
+</section>
+
 <section><h2>Світло в Telegram</h2>
 <label class="check"><input type="checkbox" id="tgOn"> Писати, коли світло зникає і зʼявляється</label>
 <label for="tgtok">Токен бота</label>
@@ -159,6 +166,7 @@ async function load(){
   $('otah').textContent=s.hasOtaPass?'Пароль задано — оновлення по WiFi увімкнено.':'Пароль не задано — оновлення по WiFi вимкнено.';
   $('alOn').checked=s.alertsOn;$('uid').value=s.locUid;$('raUid').value=s.raionUid;$('obUid').value=s.oblastUid;$('lname').value=s.locName;$('alNight').checked=s.alertSoundNight;$('ledOn').checked=s.ledOn;
   $('src').value=s.alertSource;srcShow();
+  $('outq').value=s.outQueue;
   $('tgOn').checked=s.tgOn;$('tgchat').value=s.tgChat;
   $('tgtok').value='';$('tgtok').placeholder=s.hasTgToken?'збережено (залиш порожнім, щоб не міняти)':'встав токен';
   $('tgtokh').textContent=s.hasTgToken?'Токен збережено на годиннику.':'Токен ще не задано.';
@@ -210,7 +218,7 @@ $('save').onclick=async()=>{
   const body={city:loc.city,lat:loc.lat,lon:loc.lon,
     nightUntil:r7(i=>+$('u'+i).value),nightFrom:r7(i=>+$('f'+i).value),chimeDays:r7(i=>$('c'+i).checked),
     chimeVolume:+$('vol').value,popMin:+$('pop').value,dayPalette:+$('pal').value,forecastStep:+$('fcs').value,
-    alertsOn:$('alOn').checked,locUid:+$('uid').value,raionUid:+$('raUid').value,oblastUid:+$('obUid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked,alertSource:+$('src').value,tgOn:$('tgOn').checked,tgChat:$('tgchat').value.trim()};
+    alertsOn:$('alOn').checked,locUid:+$('uid').value,raionUid:+$('raUid').value,oblastUid:+$('obUid').value,locName:$('lname').value.trim(),alertSoundNight:$('alNight').checked,ledOn:$('ledOn').checked,alertSource:+$('src').value,outQueue:$('outq').value.trim(),tgOn:$('tgOn').checked,tgChat:$('tgchat').value.trim()};
   const tt=$('tgtok').value.trim();if(tt)body.tgToken=tt;
   const t=$('tok').value.trim();if(t)body.alertToken=t;
   const ut=$('uatok').value.trim();if(ut)body.uaToken=ut;
@@ -221,7 +229,7 @@ $('save').onclick=async()=>{
 };
 async function stat(){try{const s=await (await fetch('/api/status')).json();
   $('wifiname').textContent='Підключено до мережі «'+s.ssid+'»';
-  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%'+(s.batCharge==1?' · заряджається':s.batCharge==2?' · заряджена':''):'не підключена')+(s.usbSense?' · Світло: '+s.power:'')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
+  $('stat').textContent='Режим: '+(s.night?'нічний':'денний')+' · Батарея: '+(s.batPresent?(s.batCharge==1?'заряджається':s.batCharge==2?'заряджена':s.batVolts.toFixed(2)+' В · ≈'+s.batPercent+'%'):'не підключена')+(s.usbSense?' · Світло: '+s.power:'')+' · WiFi '+s.rssi+' dBm';}catch(e){}}
 stat();setInterval(stat,5000);
 load().catch(()=>msg('Не вдалося прочитати налаштування'));
 </script></body></html>)HTML";
@@ -257,6 +265,7 @@ static void handleGet() {
   d["hasToken"] = settings.alertToken[0] != 0;   // сам токен назад не віддаємо
   d["alertSource"] = settings.alertSource;
   d["hasUaToken"] = settings.uaToken[0] != 0;
+  d["outQueue"] = settings.outQueue;
   d["tgOn"] = settings.tgOn;
   d["tgChat"] = settings.tgChat;
   d["hasTgToken"] = settings.tgToken[0] != 0;   // сам токен назад не віддаємо
@@ -311,6 +320,12 @@ static void handlePost() {
   if (d["alertToken"].is<const char*>())
     strlcpy(settings.alertToken, d["alertToken"].as<const char*>(), sizeof(settings.alertToken));
   settings.alertSource = constrain(d["alertSource"] | settings.alertSource, 0, 1);
+  if (d["outQueue"].is<const char*>()) {
+    String q = d["outQueue"].as<const char*>();
+    q.trim();
+    q.replace(",", ".");
+    if (q != settings.outQueue) { strlcpy(settings.outQueue, q.c_str(), sizeof(settings.outQueue)); outageReset(); }
+  }
   settings.tgOn = d["tgOn"] | settings.tgOn;
   if (d["tgChat"].is<const char*>()) strlcpy(settings.tgChat, d["tgChat"].as<const char*>(), sizeof(settings.tgChat));
   if (d["tgToken"].is<const char*>()) strlcpy(settings.tgToken, d["tgToken"].as<const char*>(), sizeof(settings.tgToken));

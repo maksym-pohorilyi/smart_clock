@@ -27,6 +27,7 @@
 #include "settings.h"
 #include "web.h"
 #include "telegram.h"
+#include "outage.h"
 
 // WiFi більше не задається в коді: мережа вибирається з телефона при першому ввімкненні
 // і зберігається в пам'яті годинника (див. runSetupPortal нижче)
@@ -349,17 +350,50 @@ String statusShown;
 uint16_t statusDotShown = 0;
 bool statusForce = true;
 
+// Лампочка графіка відключень: on — світло є (зелена), інакше — немає (червона, закреслена)
+void drawBulb(int cx, bool on) {
+  uint16_t c = on ? C_OK : C_BAD;
+  tft.fillSmoothCircle(cx, STATUS_Y - 2, 4, c, C_BG);
+  tft.fillRect(cx - 2, STATUS_Y + 3, 5, 2, c);        // цоколь
+  tft.fillRect(cx - 1, STATUS_Y + 6, 3, 1, c);
+  if (!on) {
+    tft.drawLine(cx - 6, STATUS_Y + 6, cx + 5, STATUS_Y - 7, C_BG);
+    tft.drawLine(cx - 5, STATUS_Y + 6, cx + 6, STATUS_Y - 7, c);
+  }
+}
+
+String outShown;   // що показано посередині рядка статусу (для перемальовування лише при змінах)
+
 void showStatus(const String& text, uint16_t textCol, bool withDot, uint16_t dot) {
-  if (!statusForce && text == statusShown && dot == statusDotShown) return;
+  char hhmm[8];
+  int out = outageStatus(hhmm, sizeof(hhmm));
+  String mid = out < 0 ? String("") : String(out) + hhmm;
+  if (!statusForce && text == statusShown && dot == statusDotShown && mid == outShown) return;
   statusForce = false;
   statusShown = text;
   statusDotShown = dot;
+  outShown = mid;
   const int right = 320 - PAD;
   tft.fillRect(72, STATUS_Y - 9, right - 72, 19, C_BG);
   tft.setTextDatum(MR_DATUM);
   tft.setTextColor(textCol, C_BG);
   ds(text, right, STATUS_Y);
-  if (withDot) tft.fillSmoothCircle(right - tft.textWidth(text) - 9, STATUS_Y, 4, dot, C_BG);
+  int tw = tft.textWidth(text);
+  if (withDot) tft.fillSmoothCircle(right - tw - 9, STATUS_Y, 4, dot, C_BG);
+
+  // Посередині — графік відключень: лампочка + час, коли стан зміниться
+  if (out >= 0) {
+    int leftEdge = 76, rightEdge = right - tw - (withDot ? 18 : 0) - 10;
+    int w = 14 + tft.textWidth(hhmm);
+    int x = 160 - w / 2;                                  // по центру екрана, якщо є місце
+    if (x + w > rightEdge) x = rightEdge - w;
+    if (x >= leftEdge) {
+      drawBulb(x + 5, out == 1);
+      tft.setTextDatum(ML_DATUM);
+      tft.setTextColor(C_INK, C_BG);
+      ds(hhmm, x + 14, STATUS_Y);
+    }
+  }
 }
 
 void drawSyncStatus() {
@@ -1088,6 +1122,7 @@ void loop() {
   pollAlerts();
   batteryUpdate();
   powerMonitorLoop();
+  outageLoop();
   ledLoop();
 
   // Поки показується сповіщення — головний екран не малюємо

@@ -9,7 +9,7 @@ const float CALIBRATION = 1.01f;
 // Визначення зарядки.
 //  PIN_USB = -1 — без пайки, за поведінкою напруги (з затримкою ~10–20 с, див. guessUsb()).
 //  PIN_USB = 5  — точно: другий дільник від 5 В USB зарядної плати (схема в README).
-const int   PIN_USB     = -1;
+const int   PIN_USB     = 5;
 const float FULL_VOLTS  = 4.17f;  // від цієї напруги на зарядці показуємо "заряджена"
 const float FULL_RESET  = 4.12f;  // нижче — знову "заряджається" (запас, щоб значок не блимав)
 
